@@ -38,7 +38,11 @@ const pct = x => nf1.format(x * 100) + ' %';
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 const median = a => { const b = a.filter(x => x > 0).sort((x, y) => x - y); return b.length ? b[b.length >> 1] : 0; };
 const roman = n => ['', 'I','II','III','IV','V','VI','VII','VIII','IX','X'][n] || String(n);
-async function getJSON(url, opt) { const r = await fetch(url, opt); if (!r.ok) throw new Error(url + ' : HTTP ' + r.status); return r.json(); }
+async function getJSON(url, opt) {
+  const r = await fetch(url, opt);
+  if (!r.ok) { let m = ''; try { m = (await r.json()).error || ''; } catch (e) {} throw new Error(m || (url + ' : HTTP ' + r.status)); }
+  return r.json();
+}
 
 /* ====================== État ====================== */
 const D = {bz:null, bzLive:false, bzTime:0, items:{}, rec:null, hist:null, mayor:null, derpy:false,
@@ -204,7 +208,9 @@ async function loadProfile() {
   msg.textContent = 'Recherche…';
   try {
     if (wk) {
-      const w = await getJSON(wk + '/profile?name=' + encodeURIComponent(S.name));
+      let uuid = '';
+      try { uuid = (await getJSON('https://playerdb.co/api/player/minecraft/' + encodeURIComponent(S.name))).data.player.raw_id; } catch (e) {}
+      const w = await getJSON(wk + '/profile?name=' + encodeURIComponent(S.name) + (uuid ? '&uuid=' + uuid : ''));
       const prof = w.profiles.find(p => p.selected) || w.profiles[0];
       if (!prof) throw new Error('aucun profil Skyblock');
       return applyProfile(prof.cute_name, new Set(prof.unlocked), msg);

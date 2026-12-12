@@ -16,6 +16,7 @@ export default {
 
     const url = new URL(req.url);
     const name = (url.searchParams.get('name') || '').trim();
+    const given = (url.searchParams.get('uuid') || '').replace(/-/g, '').toLowerCase();
     if (url.pathname !== '/profile' || !/^\w{1,16}$/.test(name)) return out({error: 'usage : /profile?name=TonPseudo'}, 400);
     if (!env.HYPIXEL_KEY) return out({error: 'secret HYPIXEL_KEY manquant dans le Worker'}, 500);
 
@@ -23,9 +24,21 @@ export default {
     const cached = await caches.default.match(cacheKey);
     if (cached) return new Response(cached.body, {headers: cors});
 
-    const moj = await fetch('https://api.mojang.com/users/profiles/minecraft/' + encodeURIComponent(name));
-    if (!moj.ok) return out({error: 'pseudo introuvable'}, 404);
-    const {id: uuid, name: realName} = await moj.json();
+    // Mojang bloque souvent les serveurs Cloudflare : on prend l'UUID donné par la page, sinon on essaie plusieurs services.
+    let uuid = /^[0-9a-f]{32}$/.test(given) ? given : null, realName = name;
+    const lookups = [
+      ['https://api.minecraftservices.com/minecraft/profile/lookup/name/', j => j.id],
+      ['https://api.mojang.com/users/profiles/minecraft/', j => j.id],
+      ['https://playerdb.co/api/player/minecraft/', j => j.data && j.data.player && j.data.player.raw_id],
+    ];
+    for (const [base, pick] of lookups) {
+      if (uuid) break;
+      try {
+        const r = await fetch(base + encodeURIComponent(name), {headers: {'User-Agent': 'skyblock-profil-worker'}});
+        if (r.ok) uuid = pick(await r.json()) || null;
+      } catch (e) {}
+    }
+    if (!uuid) return out({error: 'pseudo introuvable'}, 404);
 
     const r = await fetch('https://api.hypixel.net/v2/skyblock/profiles?uuid=' + uuid, {headers: {'API-Key': env.HYPIXEL_KEY}});
     const data = await r.json().catch(() => ({}));
