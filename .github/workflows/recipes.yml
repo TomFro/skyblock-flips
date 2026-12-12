@@ -1,0 +1,21 @@
+name: Recettes (NEU)
+on:
+  schedule:
+    - cron: '40 4 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: data-commit
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: git clone --depth 1 https://github.com/NotEnoughUpdates/NotEnoughUpdates-REPO.git /tmp/neu
+      - run: python3 scripts/build_recipes.py /tmp/neu data/recipes.json
+      - run: |
+          git config user.name "skyblock-flips-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add data/recipes.json
+          git diff --cached --quiet || git commit -m "Données : recettes NEU"
+          git pull --rebase && git push

@@ -1,0 +1,7 @@
+# Flips Skyblock
+
+Page web qui analyse en direct le bazar et l'Hôtel des ventes d'Hypixel Skyblock pour proposer des flips détaillés : orders bazar, crafts, forge, achats PNJ et fusions à l'enclume. Chaque flip explique comment le faire, ce qu'il faut faire ou éviter, son risque et sa difficulté.
+
+- `index.html`, `app.js`, `style.css` : la page (aucune dépendance, données chargées depuis l'API publique Hypixel par le navigateur).
+- `data/recipes.json` : recettes tirées de NotEnoughUpdates-REPO (mis à jour chaque semaine par `.github/workflows/recipes.yml`).
+- `data/history.json`, `data/snap/` : photo du bazar toutes les 2 h et historique 7 jours (`.github/workflows/snapshot.yml`), pour détecter les manipulations et servir de secours.

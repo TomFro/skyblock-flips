@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Flips Skyblock</title>
+<meta name="description" content="Analyse live du bazar et de l'Hôtel des ventes Hypixel Skyblock : flips d'orders, crafts, forge, PNJ et enchantements, expliqués en détail avec risque et difficulté.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=Pixelify+Sans:wght@500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="wrap bar">
+    <h1>Flips Skyblock</h1>
+    <div class="status" id="status">Chargement…</div>
+    <div class="acts">
+      <button id="refresh" type="button">Actualiser</button>
+      <button id="openSettings" type="button" class="ghost">Réglages et profil</button>
+    </div>
+  </div>
+</header>
+
+<section class="hero">
+  <div class="wrap">
+    <p class="lead" id="lead">Les prix du bazar arrivent…</p>
+    <div class="kpis" id="kpis"></div>
+    <div class="progress" id="ahProgress" hidden><div class="pbar"><i id="ahBar"></i></div><span id="ahText"></span></div>
+  </div>
+</section>
+
+<nav class="filters">
+  <div class="wrap">
+    <div class="tabs scroll" id="tabs" role="tablist"></div>
+    <div class="row">
+      <div class="seg" id="modeSeg" role="group" aria-label="Rythme">
+        <button type="button" data-mode="actif">Actif (1 h)</button>
+        <button type="button" data-mode="nuit">Nuit / AFK (10 h)</button>
+      </div>
+      <input id="q" type="search" placeholder="Chercher un item…" aria-label="Chercher un item">
+      <select id="sort" aria-label="Trier par">
+        <option value="score">Tri : score global</option>
+        <option value="ph">Tri : profit / heure</option>
+        <option value="pc">Tri : profit par cycle</option>
+        <option value="mg">Tri : marge %</option>
+        <option value="risk">Tri : risque le plus bas</option>
+        <option value="diff">Tri : le plus facile</option>
+      </select>
+      <label class="chk"><input type="checkbox" id="hideCrowded"> Masquer les flips très surveillés</label>
+      <label class="chk"><input type="checkbox" id="hideLocked"> Masquer les recettes non débloquées</label>
+      <label class="chk"><input type="checkbox" id="hideRisky"> Masquer risque élevé</label>
+    </div>
+  </div>
+</nav>
+
+<main class="wrap">
+  <div id="list" class="list"></div>
+  <button id="more" type="button" class="ghost more" hidden>Voir plus</button>
+  <section class="method" id="methode">
+    <h2>Comment les flips sont notés</h2>
+    <div class="cols">
+      <div>
+        <h3>Profit par heure réaliste</h3>
+        <p>Le profit/heure n'est pas l'écart brut. Il dépend du flux réel d'achats et de ventes instantanés sur 7 jours, de ta part de ce flux quand d'autres ordres sont au même prix, de ton capital (part max par flip réglable) et de la limite de 71 680 items par order. Les taxes (bazar 1,25 % moins Bazaar Flipper, frais de mise en vente et taxe de retrait AH, Derpy) sont déduites.</p>
+      </div>
+      <div>
+        <h3>Risque</h3>
+        <p>Prix actuel comparé à la médiane 7 jours (manipulation), faux spread quand le meilleur ordre est minuscule avec un trou derrière, volatilité, guerre d'undercut mesurée pendant que la page est ouverte, quantité face au volume, et pour l'AH l'écart entre le plus bas BIN et le suivant et les ventes réellement observées.</p>
+      </div>
+      <div>
+        <h3>Difficulté et originalité</h3>
+        <p>Nombre d'ingrédients, crafts en chaîne, temps de forge, mise en vente manuelle à l'AH, surveillance nécessaire. Un flip très rentable mais pénible est pénalisé. Les flips où beaucoup d'ordres se battent au même prix (ceux que les sites listent) sont marqués « très surveillé » ; ceux avec peu de concurrence sont marqués « pépite ».</p>
+      </div>
+    </div>
+    <p class="note">Données : API publique Hypixel (bazar, AH, ventes terminées, maire), recettes NotEnoughUpdates. Les estimations de temps supposent que tu replaces tes ordres en haut du carnet quand tu es undercut.</p>
+  </section>
+</main>
+
+<div class="sheet" id="settings" hidden>
+  <div class="panel" role="dialog" aria-modal="true" aria-labelledby="setTitle">
+    <div class="phead"><h2 id="setTitle">Réglages et profil</h2><button type="button" id="closeSettings" class="ghost">Fermer</button></div>
+    <div class="grid2">
+      <label>Capital disponible (coins)<input id="sCapital" type="text" inputmode="numeric"></label>
+      <label>Part max du capital par flip (%)<input id="sShare" type="number" min="1" max="100"></label>
+      <label>Bazaar Flipper (taxe bazar)<select id="sFlipper"><option value="0">Niveau 0 : 1,25 %</option><option value="1">Niveau 1 : 1,125 %</option><option value="2">Niveau 2 : 1 %</option></select></label>
+      <label>Achat des ingrédients<select id="sBuyMode"><option value="order">Buy orders (moins cher, plus lent)</option><option value="insta">Achat instantané</option></select></label>
+      <label>Emplacements de forge<input id="sForge" type="number" min="1" max="7"></label>
+      <label>Derpy (taxe AH x4)<select id="sDerpy"><option value="auto">Détecter le maire</option><option value="on">Forcer actif</option><option value="off">Forcer inactif</option></select></label>
+      <label>Actualisation du bazar (secondes)<input id="sRefresh" type="number" min="20" max="600"></label>
+      <label class="chk"><input type="checkbox" id="sAh"> Charger l'Hôtel des ventes automatiquement</label>
+    </div>
+    <h3>Profil Hypixel (facultatif)</h3>
+    <p class="note">Avec ta clé API, la page lit tes collections débloquées pour savoir quelles recettes tu peux crafter. La clé reste dans ton navigateur et n'est envoyée qu'à api.hypixel.net. Sans clé, coche toi-même les prérequis plus bas.</p>
+    <div class="grid2">
+      <label>Pseudo Minecraft<input id="sName" type="text" autocomplete="off"></label>
+      <label>Clé API Hypixel<input id="sKey" type="password" autocomplete="off"></label>
+    </div>
+    <div class="row"><button type="button" id="loadProfile">Lier le profil</button><span id="profileMsg" class="note"></span></div>
+    <h3>Prérequis de recettes</h3>
+    <p class="note">Coche ceux que tu as débloqués, décoche ceux que tu n'as pas. Les prérequis lus depuis ton profil sont pré-remplis.</p>
+    <input id="reqFilter" type="search" placeholder="Filtrer les prérequis…" aria-label="Filtrer les prérequis">
+    <div id="reqList" class="reqs"></div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
