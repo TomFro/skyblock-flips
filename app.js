@@ -601,6 +601,11 @@ function visible() {
 }
 function riskCls(r) { return r < 25 ? 'risk-l' : r < 50 ? 'risk-m' : 'risk-h'; }
 function riskTxt(r) { return r < 25 ? 'Faible' : r < 50 ? 'Moyen' : 'Élevé'; }
+// Icône de l'item (images servies par Coflnet), avec la couleur de rareté en secours
+function icon(f) {
+  const tag = (f.type === 'bz' ? f.id : neu2bz[f.neu] || f.neu.replace(/-(\d+)$/, ':$1'));
+  return '<span class="ico r-' + esc(f.tier) + '"><img loading="lazy" alt="" src="https://sky.coflnet.com/static/icon/' + encodeURIComponent(tag) + '" onerror="this.remove()"></span>';
+}
 function card(f, i) {
   const tags = ['<span class="tag blue">' + TYPE[f.type] + '</span>'];
   if (f.gem) tags.push('<span class="tag gold">Pépite</span>');
@@ -612,7 +617,7 @@ function card(f, i) {
   if (f.R.some(r => r[0] === 'bad')) tags.push('<span class="tag bad">Signal d\'alerte</span>');
   const t = f.type === 'bz' ? f.tB + f.tS : Math.max(f.tIn, f.tF) + f.tOut;
   return '<details class="flip" data-i="' + i + '"><summary>' +
-    '<div class="nm"><b><span class="dot t-' + esc(f.tier) + '"></span>' + esc(f.name) + '</b><div class="tags">' + tags.join('') + '</div></div>' +
+    '<div class="nm"><b>' + icon(f) + esc(f.name) + '</b><div class="tags">' + tags.join('') + '</div></div>' +
     '<div class="m"><span>Profit / h</span><strong class="pos">' + fmt(f.ph) + '</strong></div>' +
     '<div class="m"><span>Par cycle (' + nf0.format(f.Q) + ')</span><strong>' + fmt(f.cyc) + '</strong><span>marge ' + pct(f.mg) + '</span></div>' +
     '<div class="m"><span>Capital · durée</span><strong>' + fmt(f.cap) + '</strong><span>' + fmtT(t) + '</span></div>' +
