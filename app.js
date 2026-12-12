@@ -24,7 +24,7 @@ function fmt(n) {
   if (a >= 100) return nf0.format(n);
   return nf1.format(n);
 }
-const price = n => n >= 1000 ? nf0.format(n) : nf1.format(n);
+const price = n => nf1.format(n);
 function fmtT(h) {
   if (!isFinite(h)) return 'très long';
   const m = h * 60;
@@ -54,7 +54,7 @@ function nameOf(neu) {
   const bzid = neu2bz[neu];
   if (bzid && bzid.startsWith('ENCHANTMENT_') && m) {
     const ult = m[1].startsWith('ULTIMATE_');
-    return title(ult ? m[1].slice(9) : m[1]) + ' ' + roman(+m[2]) + (ult ? ' (ultime)' : '') + ' (livre)';
+    return 'Livre ' + title(ult ? m[1].slice(9) : m[1]) + ' ' + roman(+m[2]) + (ult ? ' (ultime)' : '');
   }
   const it = D.items[bzid || neu] || D.items[neu.replace('-', ':')];
   return (it && it.name) || (D.rec && D.rec.names[neu]) || title(neu);
@@ -222,6 +222,7 @@ async function loadProfile() {
 }
 function collStatus(req) {
   if (!D.unlocked || !D.coll) return null;
+  if (req.includes('&')) { const st = req.split('&').map(x => collStatus(x.trim())); return st.includes(false) ? false : st.every(x => x === true) ? true : null; }
   const m = req.match(/^(.+) ([IVXL]+)$/);
   if (!m) return null;
   const r = {I:1,V:5,X:10,L:50};
@@ -275,6 +276,8 @@ function bookRisks(b, side) {
   if (side !== 'buy' && b.ask2 && b.ask2 > b.ask * 1.25 && b.topAskAmt < b.buyH * 0.5) {
     risk += 15; R.push(['warn', 'Faux spread : le meilleur sell offer n\'a que ' + nf0.format(b.topAskAmt) + ' items, le suivant est à ' + price(b.ask2) + '.']);
   }
+  if (side !== 'buy' && b.bid && b.ask > b.bid * 2) { risk += 30; R.push(['bad', 'Écart achat/vente énorme (x' + nf1.format(b.ask / b.bid) + ') : très peu d\'acheteurs paient vraiment le prix affiché, la vente peut ne jamais se faire.']); }
+  else if (side !== 'buy' && b.bid && b.ask > b.bid * 1.5) { risk += 15; R.push(['warn', 'Écart achat/vente large (x' + nf1.format(b.ask / b.bid) + ') : le prix de vente affiché est optimiste.']); }
   if (b.uc != null && b.uc > 1) { risk += 10; R.push(['warn', 'Guerre d\'undercut : ' + nf1.format(b.uc) + ' changements de prix par minute observés.']); }
   return {risk, R};
 }
@@ -420,6 +423,7 @@ function craftFlips(out) {
       if (patient.sales && patient.sales.med && patient.sales.med < a.p * 0.8) { risk += 15; R.push(['warn', 'Les ventes réelles se font vers ' + fmt(patient.sales.med) + ', sous le plus bas BIN actuel.']); }
       if (patient.derpy) R.push(['warn', 'Derpy est maire : taxe de retrait AH multipliée par 4.']);
     }
+    if (mg > 2) { risk += 20; R.push(['bad', 'Marge de ' + pct(mg) + ' : trop beau pour être vrai. Vérifie l\'historique (prix gonflé, PNJ saisonnier ou recette retirée).']); }
     const ahIn = c.parts.some(p => p.a.how === 'ah');
     if (ahIn) { risk += 15; R.push(['warn', 'Un ingrédient vient de l\'AH : prix et disponibilité incertains.']); }
     const rs = reqState(r.req);
@@ -447,7 +451,7 @@ function mk(f) {
   const compS = f.b ? f.b.compS : 0;
   f.crowded = (compB + compS) >= 8 && (f.b ? f.b.buyH * 168 > 2e5 : true);
   f.gem = !f.crowded && (compB + compS) <= 3 && f.mg >= 0.04 && f.risk < 35 && f.ph >= 2e5;
-  let sc = f.ph * (1 - f.risk / 100 * 0.75) * (1 - (f.diff - 1) * 0.13);
+  let sc = f.ph * Math.pow(1 - f.risk / 100, 1.4) * (1 - (f.diff - 1) * 0.13);
   if (f.crowded) sc *= 0.8;
   if (f.gem) sc *= 1.15;
   if (f.rs === false) sc *= 0.3;
@@ -485,7 +489,7 @@ function explain(f) {
     if (f.risk >= 40) donts.push('Ne mets pas plus de ' + fmt(S.capital * 0.1) + ' sur ce flip tant que le prix n\'est pas revenu près de sa médiane.');
     if (b.uc != null && b.uc > 2) donts.push('Ne le laisse pas tourner la nuit : tu seras undercut dans la minute.');
     if (f.mg < 0.02) donts.push('Marge fine : une seule baisse de prix efface le profit.');
-    rows.push(['Prix d\'achat (buy order)', price(f.buyP)], ['Prix de vente (sell offer)', price(f.sellP)], ['Taxe bazar', pct(T)], ['Profit net par item', fmt(f.unit)],
+    rows.push(['Prix d\'achat (buy order)', price(f.buyP)], ['Prix de vente (sell offer)', price(f.sellP)], ['Taxe bazar', new Intl.NumberFormat('fr-FR', {maximumFractionDigits: 3}).format(T * 100) + ' %'], ['Profit net par item', fmt(f.unit)],
       ['Quantité conseillée', nf0.format(f.Q)], ['Capital engagé', fmt(f.cap)], ['Ventes instantanées / sem.', fmt(b.sellH * 168)], ['Achats instantanés / sem.', fmt(b.buyH * 168)],
       ['Ordres au meilleur prix (achat / vente)', b.compB + ' / ' + b.compS], ['Undercuts mesurés', b.uc == null ? 'mesure en cours (' + Math.round(b.mins) + ' min)' : nf1.format(b.uc) + ' / min']);
   } else {
@@ -553,7 +557,7 @@ function card(f, i) {
   if (f.type !== 'bz') tags.push('<span class="tag">Vente : ' + HOW[f.patient.how] + '</span>');
   if (f.rs === false) tags.push('<span class="tag bad">Recette bloquée</span>');
   else if (f.rs === null && f.req) tags.push('<span class="tag warn">' + esc(f.req) + ' ?</span>');
-  if (f.R.some(r => r[0] === 'bad')) tags.push('<span class="tag bad">Manipulation possible</span>');
+  if (f.R.some(r => r[0] === 'bad')) tags.push('<span class="tag bad">Signal d\'alerte</span>');
   const t = f.type === 'bz' ? f.tB + f.tS : Math.max(f.tIn, f.tF) + f.tOut;
   return '<details class="flip" data-i="' + i + '"><summary>' +
     '<div class="nm"><b><span class="dot t-' + esc(f.tier) + '"></span>' + esc(f.name) + '</b><div class="tags">' + tags.join('') + '</div></div>' +

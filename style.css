@@ -20,7 +20,7 @@ h1{font:700 28px/1.05 "Pixelify Sans",Figtree,sans-serif;margin:0;color:var(--go
 .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:12px}
 .kpi{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 16px}
 .kpi span{display:block;color:var(--mute);font-size:13px}
-.kpi strong{font-size:26px;font-variant-numeric:tabular-nums}
+.kpi strong{font-size:clamp(18px,2.4vw,26px);line-height:1.2;display:block;font-variant-numeric:tabular-nums}
 .progress{display:flex;align-items:center;gap:12px;margin-top:14px;color:var(--mute);font-size:14px}
 .pbar{flex:1;height:8px;background:var(--card);border-radius:8px;overflow:hidden}
 .pbar i{display:block;height:100%;width:0;background:var(--gold);transition:width .3s}
@@ -86,6 +86,7 @@ td.n,th.n{text-align:end;font-variant-numeric:tabular-nums;white-space:nowrap}
   .flip>summary{grid-template-columns:repeat(2,minmax(0,1fr))}
   .nm{grid-column:1/-1}
   .body{grid-template-columns:minmax(0,1fr)}
-  .filters{position:static}
+  .filters,.top{position:static}
+  .status{flex-basis:100%;order:3}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
