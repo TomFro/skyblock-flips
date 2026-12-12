@@ -61,7 +61,7 @@ table{border-collapse:collapse;width:100%;font-size:14px}
 td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:start;vertical-align:top}
 td.n,th.n{text-align:end;font-variant-numeric:tabular-nums;white-space:nowrap}
 .why li{font-size:14px}
-.links a{color:var(--blue)}
+.links a,.note a{color:var(--blue)}
 .more{margin:0 auto 20px;display:block}
 .empty{padding:40px 16px;text-align:center;color:var(--mute)}
 .method{border-top:1px solid var(--line);padding:28px 0 48px}

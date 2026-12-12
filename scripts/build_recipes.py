@@ -54,7 +54,7 @@ for f in sorted(glob.glob(os.path.join(src, 'items', '*.json'))):
                 if p: inputs[p[0]] = inputs.get(p[0], 0) + p[1]
             res = parse(r.get('result'))
             if not res: continue
-            rec = {'t': 'npc', 'o': res[0], 'n': res[1], 'npc': names.get(iid.replace(';','-')) or strip(d.get('displayname'))}
+            rec = {'t': 'npc', 'o': res[0], 'n': res[1], 'npc': names.get(iid.replace(';','-')) or strip(d.get('displayname')), 'isl': d.get('island') or '', 'npcid': iid}
             req = ''
         else:
             continue

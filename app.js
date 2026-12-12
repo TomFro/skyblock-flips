@@ -69,6 +69,7 @@ async function loadStatic() {
     getJSON('data/history.json').catch(() => null)
   ]);
   D.rec = rec; D.hist = hist;
+  D.med = await getJSON('data/med7.json').catch(() => null);
   try {
     const it = await getJSON(API + '/resources/skyblock/items');
     for (const x of it.items) D.items[x.id] = x;
@@ -82,7 +83,12 @@ async function loadStatic() {
   const m = D.mayor && D.mayor.mayor;
   if (m) { names.push(m.name); if (m.minister) names.push(m.minister.name); }
   D.mayorName = m ? m.name + (m.minister ? ' (ministre : ' + m.minister.name + ')' : '') : 'inconnu';
-  D.derpy = names.some(n => /derpy/i.test(n));
+  const perks = [];
+  if (m) { for (const p of m.perks || []) perks.push(p.name); if (m.minister && m.minister.perk) perks.push(m.minister.perk.name); }
+  D.perks = perks;
+  D.derpy = names.some(n => /derpy/i.test(n)) || perks.some(n => /quad taxes/i.test(n));
+  D.taxMult = perks.some(n => /fundraising/i.test(n)) ? 2 : 1;
+  D.spree = perks.some(n => /shopping spree/i.test(n));
 }
 
 async function loadBazaar() {
@@ -236,7 +242,7 @@ const reqState = req => !req ? true : S.reqOn[req] ? true : S.reqOff[req] ? fals
 function allReqs() { return [...new Set(D.rec.recipes.map(r => r.req).filter(Boolean))].sort(); }
 
 /* ====================== Calculs ====================== */
-const tax = () => 0.0125 - 0.00125 * S.flipper;
+const tax = () => (0.0125 - 0.00125 * S.flipper) * (D.taxMult || 1);
 const horizon = () => S.mode === 'nuit' ? 10 : 1;
 function book(id) {
   const p = D.bz[id]; if (!p) return null;
@@ -250,6 +256,8 @@ function book(id) {
     ss, bs, h, uc: mins >= 3 ? t.ch / mins : null, mins};
 }
 function histOf(id) {
+  const md = D.med && D.med.p[id];
+  if (md) return {mb: md[0], ma: md[1], lo: md[2], hi: md[3], cv: md[4], n: md[5], trend: md[6], src: 'Coflnet, 7 j'};
   const row = D.hist && D.hist.p[id];
   if (!row) return null;
   const pts = row.filter(Boolean);
@@ -258,7 +266,7 @@ function histOf(id) {
   const mb = median(bids), ma = median(asks);
   const mean = bids.reduce((s, x) => s + x, 0) / bids.length;
   const cv = mean ? Math.sqrt(bids.reduce((s, x) => s + (x - mean) ** 2, 0) / bids.length) / mean : 0;
-  return {mb, ma, cv, n: pts.length, days: (D.hist.t[D.hist.t.length - 1] - D.hist.t[0]) / 86400};
+  return {mb, ma, cv, n: pts.length, src: 'photos du site', days: (D.hist.t[D.hist.t.length - 1] - D.hist.t[0]) / 86400};
 }
 const share = comp => clamp(1 / (1 + 0.5 * comp), 0.12, 1);
 
@@ -271,6 +279,7 @@ function bookRisks(b, side) {
     else if (devB < -0.25) R.push(['gain', 'Prix d\'achat ' + pct(-devB) + ' sous la médiane 7 j : bon point d\'entrée si ce n\'est pas un effondrement durable.']);
     if (side !== 'buy' && devA > 0.4) { risk += 25; R.push(['bad', 'Sell offers ' + pct(devA) + ' au-dessus de la médiane 7 j : le prix de revente risque de retomber avant que tu vendes.']); }
     if (side !== 'buy' && devA < -0.3) { risk += 15; R.push(['warn', 'Prix de vente ' + pct(-devA) + ' sous la médiane 7 j : marché en baisse ou vente massive en cours.']); }
+    if (b.h.trend && b.h.trend < 0.6) { risk += 15; R.push(['warn', 'Le volume échangé a chuté de ' + pct(1 - b.h.trend) + ' sur la semaine : la demande se tarit.']); }
     if (b.h.cv > 0.25) { risk += 15; R.push(['warn', 'Prix volatils (variation ' + pct(b.h.cv) + ' sur 7 j).']); }
   } else R.push(['warn', 'Pas encore assez d\'historique 7 jours pour cet item : risque de manipulation non vérifiable.']);
   if (side !== 'buy' && b.ask2 && b.ask2 > b.ask * 1.25 && b.topAskAmt < b.buyH * 0.5) {
@@ -278,6 +287,7 @@ function bookRisks(b, side) {
   }
   if (side !== 'buy' && b.bid && b.ask > b.bid * 2) { risk += 30; R.push(['bad', 'Écart achat/vente énorme (x' + nf1.format(b.ask / b.bid) + ') : très peu d\'acheteurs paient vraiment le prix affiché, la vente peut ne jamais se faire.']); }
   else if (side !== 'buy' && b.bid && b.ask > b.bid * 1.5) { risk += 15; R.push(['warn', 'Écart achat/vente large (x' + nf1.format(b.ask / b.bid) + ') : le prix de vente affiché est optimiste.']); }
+  if (side !== 'buy' && b.topAskAmt > b.buyH * 168 && b.buyH > 0) { risk += 10; R.push(['warn', 'Un mur de ' + nf0.format(b.topAskAmt) + ' items est en vente au meilleur prix (plus d\'une semaine d\'achats) : son vendeur te recoupera.']); }
   if (b.uc != null && b.uc > 1) { risk += 10; R.push(['warn', 'Guerre d\'undercut : ' + nf1.format(b.uc) + ' changements de prix par minute observés.']); }
   return {risk, R};
 }
@@ -301,6 +311,7 @@ function bazaarFlips(out) {
     const {risk: r0, R} = bookRisks(b, 'both');
     let risk = r0;
     if (b.buyH * 168 < 5000) { risk += 15; R.push(['warn', 'Faible volume : ' + nf0.format(b.buyH * 168) + ' achats instantanés par semaine.']); }
+    if (mg > 1) { risk += 25; R.push(['bad', 'Marge de ' + pct(mg) + ' sur un flip d\'orders : quasi toujours un marché mort ou manipulé.']); }
     if (Q * buyP > 0.5 * S.capital) { risk += 10; R.push(['warn', 'Immobilise une grosse partie de ton capital.']); }
     const npc = npcOf(bz2neu(id));
     if (npc && npc >= buyP * 0.9) R.push(['gain', 'Plancher PNJ : le PNJ rachète ' + price(npc) + ' pièce, ta perte max est limitée.']);
@@ -385,6 +396,7 @@ function craftFlips(out) {
   }
   for (const r of recs) {
     if (r.t === 'npc' && !Object.keys(r.i).includes('SKYBLOCK_COIN') && !Object.keys(r.i).every(i => neu2bz[i])) continue;
+    if (r.t === 'npc' && (r.isl === 'rift' || /BINGO/.test(r.npcid || ''))) continue;
     const c = recipeCost(r, 2, new Set([r.o]));
     if (!c || !c.u) continue;
     const opts = saleOptions(r.o);
@@ -398,7 +410,9 @@ function craftFlips(out) {
     let outRate = patient.rate == null ? 0.5 : patient.rate;
     let rate = Math.min(c.rate, outRate);
     if (r.t === 'forge') rate = Math.min(rate, S.forge / Math.max(r.dur / 3600, 0.01) * r.n);
-    const Q = Math.max(0, Math.floor(Math.min(cap / c.u, rate * H, patient.how === 'ah' ? 14 : Infinity)));
+    const coinOnly = r.t === 'npc' && Object.keys(r.i).length === 1 && r.i.SKYBLOCK_COIN != null;
+    const npcCap = coinOnly && neu2bz[r.o] ? 640 * (D.spree ? 10 : 1) : Infinity;
+    const Q = Math.max(0, Math.floor(Math.min(cap / c.u, rate * H, patient.how === 'ah' ? 14 : Infinity, npcCap)));
     if (Q < 1) continue;
     const tIn = c.rate === Infinity ? 0.05 : Q / c.rate;
     const tOut = patient.rate === Infinity ? 0.02 : Q / outRate;
@@ -423,7 +437,7 @@ function craftFlips(out) {
       if (patient.sales && patient.sales.med && patient.sales.med < a.p * 0.8) { risk += 15; R.push(['warn', 'Les ventes réelles se font vers ' + fmt(patient.sales.med) + ', sous le plus bas BIN actuel.']); }
       if (patient.derpy) R.push(['warn', 'Derpy est maire : taxe de retrait AH multipliée par 4.']);
     }
-    if (mg > 2) { risk += 20; R.push(['bad', 'Marge de ' + pct(mg) + ' : trop beau pour être vrai. Vérifie l\'historique (prix gonflé, PNJ saisonnier ou recette retirée).']); }
+    if (mg > 2) { risk += 25; R.push(['bad', 'Marge de ' + pct(mg) + ' : trop beau pour être vrai. Vérifie l\'historique (prix gonflé, PNJ saisonnier ou recette retirée).']); }
     const ahIn = c.parts.some(p => p.a.how === 'ah');
     if (ahIn) { risk += 15; R.push(['warn', 'Un ingrédient vient de l\'AH : prix et disponibilité incertains.']); }
     const rs = reqState(r.req);
@@ -434,7 +448,11 @@ function craftFlips(out) {
     if (patient.how === 'ah') diff++;
     if (ahIn) diff++;
     if (tIn > H * 1.5) diff++;
-    if (r.t === 'npc') R.push(['warn', 'Les boutiques PNJ ont souvent une limite d\'achat par jour : vérifie-la avant d\'investir.']);
+    if (r.t === 'npc') {
+      if (npcCap < Infinity) R.push(['warn', 'Limite PNJ : ' + nf0.format(npcCap) + ' achats par jour pour cet item (remise à zéro à 1 h du matin, heure de Paris).']);
+      if (r.isl === 'winter') { risk += 25; R.push(['bad', 'PNJ de Jerry\'s Workshop : accessible seulement pendant la saison d\'hiver de SkyBlock.']); }
+      if (!coinOnly) R.push(['', 'Payé en items, pas en coins : pas de limite de stock journalière connue.']);
+    }
     if (insta && unit > 0) {
       const instaUnit = insta.net - c.u;
       R.push([instaUnit > 0 ? 'gain' : 'warn', instaUnit > 0 ? 'Même en vente instantanée tu gagnes ' + fmt(instaUnit) + ' / item : sortie de secours sûre.' : 'En vente instantanée tu perdrais ' + fmt(-instaUnit) + ' / item : ne vends qu\'en sell offer.']);
@@ -451,11 +469,6 @@ function mk(f) {
   const compS = f.b ? f.b.compS : 0;
   f.crowded = (compB + compS) >= 8 && (f.b ? f.b.buyH * 168 > 2e5 : true);
   f.gem = !f.crowded && (compB + compS) <= 3 && f.mg >= 0.04 && f.risk < 35 && f.ph >= 2e5;
-  let sc = f.ph * Math.pow(1 - f.risk / 100, 1.4) * (1 - (f.diff - 1) * 0.13);
-  if (f.crowded) sc *= 0.8;
-  if (f.gem) sc *= 1.15;
-  if (f.rs === false) sc *= 0.3;
-  f.score = sc;
   f.name = nameOf(f.neu);
   f.tier = tierOf(f.neu);
   return f;
@@ -468,6 +481,21 @@ function compute() {
   const out = [];
   bazaarFlips(out);
   craftFlips(out);
+  // Ce que montrent les sites de flips : classement naïf par profit par item / par craft et par profit x volume.
+  const liquid = out.filter(f => f.type === 'bz' ? f.b.buyH * 168 >= 500 : true);
+  const mark = (arr, key, n) => arr.slice().sort((a, b) => key(b) - key(a)).slice(0, n).forEach(f => { f.listed = true; });
+  const bz = liquid.filter(f => f.type === 'bz'), cr = liquid.filter(f => f.type !== 'bz');
+  mark(bz, f => f.unit, 25); mark(bz, f => f.unit * Math.min(f.b.buyH, f.b.sellH), 25);
+  mark(cr, f => f.unit, 25); mark(cr, f => f.unit * (f.c.rate === Infinity ? 1e3 : Math.min(f.c.rate, 1e3)), 25);
+  for (const f of out) {
+    f.gem = f.gem && !f.listed;
+    let sc = f.ph * Math.pow(1 - f.risk / 100, 1.4) * (1 - (f.diff - 1) * 0.13);
+    if (f.crowded) sc *= 0.8;
+    if (f.listed) sc *= 0.75;
+    if (f.gem) sc *= 1.15;
+    if (f.rs === false) sc *= 0.3;
+    f.score = sc;
+  }
   FLIPS = out.filter(f => isFinite(f.score) && f.score > 0);
 }
 
@@ -484,11 +512,12 @@ function explain(f) {
     steps.push('Quand tu es undercut, replace-toi tant que tu restes dans la zone rentable : buy order jusqu\'à <b>' + price(beB) + '</b> max, sell offer jusqu\'à <b>' + price(beS) + '</b> min.');
     dos.push('Vérifie l\'order toutes les ' + (b.uc != null && b.uc > 1 ? '2 à 3 minutes, la concurrence est active' : (S.mode === 'nuit' ? 'heures : ce flip tient bien sur la durée' : '10 à 15 minutes')) + '.');
     if (f.Q >= 20000) dos.push('Coupe en 2 ou 3 orders : si le prix bouge tu n\'as pas tout bloqué au même prix.');
-    if (b.h) dos.push('Repère : médiane 7 j ' + price(b.h.mb) + ' à l\'achat, ' + price(b.h.ma) + ' à la vente.');
+    if (b.h) dos.push('Repère (' + b.h.src + ') : médiane 7 j ' + price(b.h.mb) + ' en buy order, ' + price(b.h.ma) + ' en sell offer. Si le prix s\'en éloigne fortement pendant ton flip, coupe.');
     donts.push('N\'achète pas en instantané (' + price(b.ask) + ') et ne vends pas en instantané (' + price(b.bid) + ') : tout l\'écart part.');
     if (f.risk >= 40) donts.push('Ne mets pas plus de ' + fmt(S.capital * 0.1) + ' sur ce flip tant que le prix n\'est pas revenu près de sa médiane.');
     if (b.uc != null && b.uc > 2) donts.push('Ne le laisse pas tourner la nuit : tu seras undercut dans la minute.');
     if (f.mg < 0.02) donts.push('Marge fine : une seule baisse de prix efface le profit.');
+    if (f.buyP < 10) donts.push('Item très bon marché : plus de 3 buy orders d\'affilée peut déclencher le cooldown anti-spam du bazar.');
     rows.push(['Prix d\'achat (buy order)', price(f.buyP)], ['Prix de vente (sell offer)', price(f.sellP)], ['Taxe bazar', new Intl.NumberFormat('fr-FR', {maximumFractionDigits: 3}).format(T * 100) + ' %'], ['Profit net par item', fmt(f.unit)],
       ['Quantité conseillée', nf0.format(f.Q)], ['Capital engagé', fmt(f.cap)], ['Ventes instantanées / sem.', fmt(b.sellH * 168)], ['Achats instantanés / sem.', fmt(b.buyH * 168)],
       ['Ordres au meilleur prix (achat / vente)', b.compB + ' / ' + b.compS], ['Undercuts mesurés', b.uc == null ? 'mesure en cours (' + Math.round(b.mins) + ' min)' : nf1.format(b.uc) + ' / min']);
@@ -525,6 +554,7 @@ function explain(f) {
     if (p.b) rows.push(['Achats instantanés / sem. (produit)', fmt(p.b.buyH * 168)]);
   }
   const why = [['', 'Profit estimé : ' + fmt(f.ph) + ' / h sur l\'horizon ' + (S.mode === 'nuit' ? 'nuit (10 h)' : 'actif (1 h)') + '.']].concat(f.R);
+  if (f.listed) why.push(['warn', 'Listé en haut des sites de flips (classement par profit unitaire ou profit x volume) : beaucoup de joueurs le voient (score -25 %).']);
   if (f.crowded) why.push(['warn', 'Très surveillé : beaucoup d\'ordres au même prix, c\'est le genre de flip listé partout (score -20 %).']);
   if (f.gem) why.push(['gain', 'Pépite : peu de concurrence pour une marge correcte (score +15 %).']);
   why.push(['', 'Difficulté ' + f.diff + ' / 5 : score -' + Math.round((f.diff - 1) * 13) + ' %. Risque ' + f.risk + ' / 100.']);
@@ -544,7 +574,7 @@ function visible() {
   let L = FLIPS.filter(f =>
     (S.tab === 'all' || (S.tab === 'gem' ? f.gem : f.type === S.tab)) &&
     (!q || f.name.toLowerCase().includes(q)) &&
-    !(S.hideCrowded && f.crowded) && !(S.hideLocked && f.rs === false) && !(S.hideRisky && f.risk >= 50));
+    !(S.hideCrowded && (f.crowded || f.listed)) && !(S.hideLocked && f.rs === false) && !(S.hideRisky && f.risk >= 50));
   const k = {score: f => -f.score, ph: f => -f.ph, pc: f => -f.cyc, mg: f => -f.mg, risk: f => f.risk - f.score / 1e12, diff: f => f.diff - f.score / 1e12}[S.sort];
   return L.sort((a, b) => k(a) - k(b));
 }
@@ -554,6 +584,7 @@ function card(f, i) {
   const tags = ['<span class="tag blue">' + TYPE[f.type] + '</span>'];
   if (f.gem) tags.push('<span class="tag gold">Pépite</span>');
   if (f.crowded) tags.push('<span class="tag">Très surveillé</span>');
+  if (f.listed) tags.push('<span class="tag">Sur les sites</span>');
   if (f.type !== 'bz') tags.push('<span class="tag">Vente : ' + HOW[f.patient.how] + '</span>');
   if (f.rs === false) tags.push('<span class="tag bad">Recette bloquée</span>');
   else if (f.rs === null && f.req) tags.push('<span class="tag warn">' + esc(f.req) + ' ?</span>');
@@ -588,12 +619,12 @@ function render() {
     ['Flips rentables', nf0.format(FLIPS.length)],
     ['Pépites peu surveillées', nf0.format(gems)],
     ['Profit / h cumulé top 10', fmt(top10)],
-    ['Maire', esc(D.mayorName || '…') + (D.derpy ? ' : taxe AH x4' : '')]
+    ['Maire', esc(D.mayorName || '…') + (D.derpy ? ' : taxe AH x4' : '') + (D.taxMult > 1 ? ' : taxe bazar x2' : '') + (D.spree ? ' : limite PNJ x10' : '')]
   ].map(k => '<div class="kpi"><span>' + k[0] + '</span><strong>' + k[1] + '</strong></div>').join('');
   const age = D.bzTime ? Math.round((Date.now() - D.bzTime) / 1000) : 0;
   $('status').textContent = (D.bzLive ? 'Bazar live, mis à jour il y a ' + age + ' s' : 'API injoignable : photo du bazar du ' + new Date(D.bzTime).toLocaleString('fr-FR')) +
     ' · AH : ' + (D.ah ? 'chargé à ' + new Date(D.ahTime).toLocaleTimeString('fr-FR', {hour: '2-digit', minute: '2-digit'}) : D.ahLoading ? 'chargement' : 'non chargé') +
-    ' · Historique : ' + (D.hist ? nf1.format((D.hist.t[D.hist.t.length - 1] - D.hist.t[0]) / 86400) + ' j' : 'aucun') +
+    ' · Historique 7 j : ' + (D.med ? nf0.format(Object.keys(D.med.p).length) + ' items (Coflnet)' : D.hist ? nf1.format((D.hist.t[D.hist.t.length - 1] - D.hist.t[0]) / 86400) + ' j de photos' : 'aucun') +
     (D.profileName ? ' · Profil ' + D.profileName : '');
 }
 function fill(el) { const b = el.querySelector('.body'); if (!b.dataset.f) { b.innerHTML = explain(VIS[+el.dataset.i]); b.dataset.f = 1; } }
