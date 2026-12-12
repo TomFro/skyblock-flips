@@ -91,10 +91,11 @@
       <label class="chk"><input type="checkbox" id="sAh"> Charger l'Hôtel des ventes automatiquement</label>
     </div>
     <h3>Profil Hypixel (facultatif)</h3>
-    <p class="note">Avec ta clé API, la page lit tes collections débloquées pour savoir quelles recettes tu peux crafter. La clé reste dans ton navigateur et n'est envoyée qu'à api.hypixel.net. Sans clé, coche toi-même les prérequis plus bas.</p>
+    <p class="note">Avec ton pseudo, la page lit tes collections débloquées (via le petit serveur qui garde la clé API) pour savoir quelles recettes tu peux crafter. Sans profil, coche toi-même les prérequis plus bas.</p>
     <div class="grid2">
       <label>Pseudo Minecraft<input id="sName" type="text" autocomplete="off"></label>
-      <label>Clé API Hypixel<input id="sKey" type="password" autocomplete="off"></label>
+      <label>Serveur profil (laisse tel quel)<input id="sWorker" type="url" autocomplete="off" placeholder="https://….workers.dev"></label>
+      <label>Ou ta propre clé API Hypixel<input id="sKey" type="password" autocomplete="off"></label>
     </div>
     <div class="row"><button type="button" id="loadProfile">Lier le profil</button><span id="profileMsg" class="note"></span></div>
     <h3>Prérequis de recettes</h3>

@@ -2,8 +2,9 @@
 'use strict';
 /* ====================== Réglages ====================== */
 const API = 'https://api.hypixel.net/v2';
+const WORKER = ''; // adresse du Cloudflare Worker (profil par pseudo), réglable aussi dans la page
 const DEF = {capital:150e6, share:25, flipper:0, buyMode:'order', forge:2, derpy:'auto', refresh:60, ah:true,
-  name:'', key:'', reqOn:{}, reqOff:{}, mode:'actif', tab:'all', sort:'score', hideCrowded:false, hideLocked:false, hideRisky:false};
+  name:'', key:'', worker:'', reqOn:{}, reqOff:{}, mode:'actif', tab:'all', sort:'score', hideCrowded:false, hideLocked:false, hideRisky:false};
 let S = {...DEF};
 try { S = {...DEF, ...JSON.parse(localStorage.getItem('sbf.settings') || '{}')}; } catch (e) {}
 const save = () => { try { localStorage.setItem('sbf.settings', JSON.stringify(S)); } catch (e) {} };
@@ -197,9 +198,17 @@ function ahSalesPerHour(name) {
 /* --- Profil --- */
 async function loadProfile() {
   const msg = $('profileMsg');
-  if (!S.name || !S.key) { msg.textContent = 'Renseigne ton pseudo et ta clé API.'; return; }
+  const wk = (S.worker || WORKER).replace(/\/+$/, '');
+  if (!S.name) { msg.textContent = 'Renseigne ton pseudo.'; return; }
+  if (!wk && !S.key) { msg.textContent = 'Il faut soit l\'adresse du serveur profil, soit une clé API.'; return; }
   msg.textContent = 'Recherche…';
   try {
+    if (wk) {
+      const w = await getJSON(wk + '/profile?name=' + encodeURIComponent(S.name));
+      const prof = w.profiles.find(p => p.selected) || w.profiles[0];
+      if (!prof) throw new Error('aucun profil Skyblock');
+      return applyProfile(prof.cute_name, new Set(prof.unlocked), msg);
+    }
     const pdb = await getJSON('https://playerdb.co/api/player/minecraft/' + encodeURIComponent(S.name));
     const uuid = pdb.data.player.raw_id;
     let pr;
@@ -209,9 +218,16 @@ async function loadProfile() {
     const prof = pr.profiles.find(p => p.selected) || pr.profiles[0];
     const tiers = new Set();
     for (const m of Object.values(prof.members)) for (const t of (m.player_data?.unlocked_coll_tiers || [])) tiers.add(t);
+    return applyProfile(prof.cute_name, tiers, msg);
+  } catch (e) {
+    msg.textContent = 'Échec : ' + e.message + (wk ? '.' : '. Vérifie la clé (les clés de développement expirent vite).');
+  }
+}
+async function applyProfile(cute, tiers, msg) {
+  try {
     D.unlocked = tiers;
     if (!D.coll) D.coll = await getJSON(API + '/resources/skyblock/collections');
-    D.profileName = prof.cute_name;
+    D.profileName = cute;
     // pré-remplit les prérequis de collection
     let on = 0, off = 0;
     for (const req of allReqs()) {
@@ -220,11 +236,9 @@ async function loadProfile() {
       else if (st === false) { S.reqOff[req] = 1; delete S.reqOn[req]; off++; }
     }
     save();
-    msg.textContent = 'Profil ' + prof.cute_name + ' lié : ' + on + ' prérequis débloqués, ' + off + ' bloqués.';
+    msg.textContent = 'Profil ' + cute + ' lié : ' + on + ' prérequis débloqués, ' + off + ' bloqués.';
     renderReqs(); compute(); render();
-  } catch (e) {
-    msg.textContent = 'Échec : ' + e.message + '. Vérifie la clé (les clés de développement expirent vite).';
-  }
+  } catch (e) { msg.textContent = 'Échec : ' + e.message; }
 }
 function collStatus(req) {
   if (!D.unlocked || !D.coll) return null;
@@ -654,21 +668,21 @@ const sheet = $('settings');
 const parseNum = s => { const m = String(s).replace(/\s/g, '').replace(',', '.').match(/^([\d.]+)\s*([kmb])?$/i); if (!m) return NaN; return +m[1] * ({k: 1e3, m: 1e6, b: 1e9}[(m[2] || '').toLowerCase()] || 1); };
 function openSettings() {
   $('sCapital').value = fmt(S.capital).replace(/\s/g, ''); $('sShare').value = S.share; $('sFlipper').value = S.flipper; $('sBuyMode').value = S.buyMode;
-  $('sForge').value = S.forge; $('sDerpy').value = S.derpy; $('sRefresh').value = S.refresh; $('sAh').checked = S.ah; $('sName').value = S.name; $('sKey').value = S.key;
+  $('sForge').value = S.forge; $('sDerpy').value = S.derpy; $('sRefresh').value = S.refresh; $('sAh').checked = S.ah; $('sName').value = S.name; $('sKey').value = S.key; $('sWorker').value = S.worker || WORKER;
   renderReqs(); sheet.hidden = false; $('closeSettings').focus();
 }
 function closeSettings() {
   const cap = parseNum($('sCapital').value); if (cap > 0) S.capital = cap;
   S.share = clamp(+$('sShare').value || 25, 1, 100); S.flipper = +$('sFlipper').value; S.buyMode = $('sBuyMode').value;
   S.forge = clamp(+$('sForge').value || 2, 1, 7); S.derpy = $('sDerpy').value; S.refresh = clamp(+$('sRefresh').value || 60, 20, 600);
-  S.ah = $('sAh').checked; S.name = $('sName').value.trim(); S.key = $('sKey').value.trim();
+  S.ah = $('sAh').checked; S.name = $('sName').value.trim(); S.key = $('sKey').value.trim(); S.worker = $('sWorker').value.trim();
   save(); sheet.hidden = true; schedule(); compute(); render(); $('openSettings').focus();
 }
 $('openSettings').addEventListener('click', openSettings);
 $('closeSettings').addEventListener('click', closeSettings);
 sheet.addEventListener('click', e => { if (e.target === sheet) closeSettings(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !sheet.hidden) closeSettings(); });
-$('loadProfile').addEventListener('click', () => { S.name = $('sName').value.trim(); S.key = $('sKey').value.trim(); save(); loadProfile(); });
+$('loadProfile').addEventListener('click', () => { S.name = $('sName').value.trim(); S.key = $('sKey').value.trim(); S.worker = $('sWorker').value.trim(); save(); loadProfile(); });
 $('reqFilter').addEventListener('input', renderReqs);
 $('reqList').addEventListener('change', e => {
   const r = e.target.dataset.req; if (!r) return;
@@ -695,6 +709,6 @@ function schedule() {
   schedule();
   pollEnded();
   if (S.ah) loadAH();
-  if (S.name && S.key) loadProfile();
+  if (S.name && (S.key || S.worker || WORKER)) loadProfile();
 })();
 }
