@@ -300,6 +300,7 @@ function bookRisks(b, side) {
     if (side !== 'buy' && devA > 0.4) { risk += 25; R.push(['bad', 'Sell offers ' + pct(devA) + ' au-dessus de la médiane 7 j : le prix de revente risque de retomber avant que tu vendes.']); }
     if (side !== 'buy' && devA < -0.3) { risk += 15; R.push(['warn', 'Prix de vente ' + pct(-devA) + ' sous la médiane 7 j : marché en baisse ou vente massive en cours.']); }
     if (b.h.trend && b.h.trend < 0.6) { risk += 15; R.push(['warn', 'Le volume échangé a chuté de ' + pct(1 - b.h.trend) + ' sur la semaine : la demande se tarit.']); }
+    if (b.h.trend && b.h.trend > 3) { risk += 10; R.push(['warn', 'Volume multiplié par ' + nf1.format(b.h.trend) + ' cette semaine (mise à jour, événement ou maire) : les prix peuvent encore bouger fort.']); }
     if (b.h.cv > 0.25) { risk += 15; R.push(['warn', 'Prix volatils (variation ' + pct(b.h.cv) + ' sur 7 j).']); }
   } else R.push(['warn', 'Pas encore assez d\'historique 7 jours pour cet item : risque de manipulation non vérifiable.']);
   if (side !== 'buy' && b.ask2 && b.ask2 > b.ask * 1.25 && b.topAskAmt < b.buyH * 0.5) {
