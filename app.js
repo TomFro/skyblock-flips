@@ -2,7 +2,7 @@
 'use strict';
 /* ====================== Réglages ====================== */
 const API = 'https://api.hypixel.net/v2';
-const WORKER = ''; // adresse du Cloudflare Worker (profil par pseudo), réglable aussi dans la page
+const WORKER = 'https://skyblock-profil.fromentib-tom.workers.dev'; // adresse du Cloudflare Worker (profil par pseudo), réglable aussi dans la page
 const DEF = {capital:150e6, share:25, flipper:0, buyMode:'order', forge:2, derpy:'auto', refresh:60, ah:true,
   name:'', key:'', worker:'', reqOn:{}, reqOff:{}, mode:'actif', tab:'all', sort:'score', hideCrowded:false, hideLocked:false, hideRisky:false};
 let S = {...DEF};
