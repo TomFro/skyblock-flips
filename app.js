@@ -433,13 +433,20 @@ function craftFlips(out) {
     if (r.t === 'forge') rate = Math.min(rate, S.forge / Math.max(r.dur / 3600, 0.01) * r.n);
     const coinOnly = r.t === 'npc' && Object.keys(r.i).length === 1 && r.i.SKYBLOCK_COIN != null;
     const npcCap = coinOnly && neu2bz[r.o] ? 640 * (D.spree ? 10 : 1) : Infinity;
-    const Q = Math.max(0, Math.floor(Math.min(cap / c.u, rate * H, patient.how === 'ah' ? 14 : Infinity, npcCap)));
+    // une forge se lance au moins une fois même si elle dure plus que l'horizon
+    const flow = r.t === 'forge' ? Math.max(rate * H, S.forge * r.n) : rate * H;
+    const Q = Math.max(0, Math.floor(Math.min(cap / c.u, flow, patient.how === 'ah' ? 14 : Infinity, npcCap)));
     if (Q < 1) continue;
     const tIn = c.rate === Infinity ? 0.05 : Q / c.rate;
     const tOut = patient.rate === Infinity ? 0.02 : Q / outRate;
     const tF = r.t === 'forge' ? Math.ceil(Q / r.n / S.forge) * r.dur / 3600 : 0;
+    // temps de manipulation : crafts, combinaisons à l'enclume, achats PNJ, mises en vente AH
+    const nCr = Math.ceil(Q / r.n);
+    const tHand = (r.t === 'craft' ? nCr * 2 : r.t === 'anvil' ? Q * 5 : r.t === 'npc' ? Math.ceil(Q / 64) * 3 : 0) / 3600 + (patient.how === 'ah' ? Q * 15 / 3600 : 0);
+    const tCycle = tIn + tF + tHand + tOut;
     const cyc = Q * unit;
-    const ph = cyc / Math.max(tIn, tOut, tF, 1 / 6);
+    // forge : achat, attente et vente s'enchaînent ; sinon on revend au fil de l'eau pendant que les achats rentrent
+    const ph = cyc / Math.max(r.t === 'forge' ? tCycle : Math.max(tIn, tOut) + tHand, 1 / 6);
     // risques
     let risk = 0; const R = [];
     if (patient.b) { const br = bookRisks(patient.b, 'sell'); risk += br.risk; R.push(...br.R); }
@@ -479,7 +486,7 @@ function craftFlips(out) {
       R.push([instaUnit > 0 ? 'gain' : 'warn', instaUnit > 0 ? 'Même en vente instantanée tu gagnes ' + fmt(instaUnit) + ' / item : sortie de secours sûre.' : 'En vente instantanée tu perdrais ' + fmt(-instaUnit) + ' / item : ne vends qu\'en sell offer.']);
       if (instaUnit <= 0) risk += 5;
     }
-    out.push(mk({type: r.t, r, neu: r.o, Q, unit, cost: c.u, c, patient, insta, tIn, tOut, tF, cyc, ph, mg, cap: Q * c.u, risk, R, diff: Math.min(diff, 5), req: r.req, rs}));
+    out.push(mk({type: r.t, r, neu: r.o, Q, unit, cost: c.u, c, patient, insta, tIn, tOut, tF, cyc, ph, mg, cap: Q * c.u, risk, R, diff: Math.min(diff, 5), req: r.req, rs, tHand, tCycle}));
   }
 }
 
@@ -556,7 +563,7 @@ function explain(f) {
     if (f.type === 'npc') steps.push('Va voir <b>' + esc(r.npc || 'le PNJ') + '</b> et achète ' + nf0.format(f.Q) + ' × ' + esc(f.name) + ' contre : ' + buyLines.join(' ; ') + '.');
     else steps.push('Achète : ' + buyLines.join(' ; ') + '.');
     if (f.type === 'craft') steps.push('Crafte ' + nf0.format(nOut) + ' fois (table de craft ou <b>Quick Craft</b> du menu /craft). Chaque craft donne ' + r.n + ' item(s).');
-    if (f.type === 'forge') steps.push('Lance la <b>Forge</b> (Dwarven Mines) : ' + nOut + ' forge(s) de ' + fmtT(r.dur / 3600) + ' sur ' + S.forge + ' emplacement(s), soit ' + fmtT(f.tF) + ' au total.');
+    if (f.type === 'forge') steps.push('Lance la <b>Forge</b> (Dwarven Mines) : ' + nOut + ' forge(s) de <b>' + fmtT(r.dur / 3600) + '</b> chacune sur ' + S.forge + ' emplacement(s), soit <b>' + fmtT(f.tF) + '</b> d\'attente au total (moins avec Quick Forge du HotM). Le profit/h compte cette attente.');
     if (f.type === 'anvil') steps.push('À l\'enclume, combine les livres deux par deux : ' + nf0.format(f.Q) + ' combinaison(s). Prévois les niveaux d\'XP nécessaires.');
     const p = f.patient;
     if (p.how === 'offer') steps.push('Vends en <b>sell offer à ' + price(p.gross) + '</b> (≈ ' + fmtT(f.tOut) + ').');
@@ -570,6 +577,10 @@ function explain(f) {
     if (S.buyMode === 'order' && p.net - instaCost <= 0) donts.push('N\'achète pas les ingrédients en instantané : le coût passerait à ' + fmt(instaCost) + ' / item, plus de profit.');
     if (f.risk >= 40) donts.push('Pas plus de quelques unités tant que les ventes ne sont pas confirmées.');
     if (f.rs === false) donts.push('Recette non débloquée sur ton profil : impossible pour l\'instant.');
+    rows.push(['Temps d\'un cycle', fmtT(f.tCycle)], ['dont achats', fmtT(f.tIn)]);
+    if (f.tF) rows.push(['dont forge', fmtT(f.tF) + ' (' + S.forge + ' emplacement' + (S.forge > 1 ? 's' : '') + ')']);
+    if (f.tHand >= 1 / 60) rows.push(['dont manipulations', fmtT(f.tHand)]);
+    rows.push(['dont vente', fmtT(f.tOut)]);
     rows.push(['Coût par item', fmt(f.cost)], ['Revente nette par item', fmt(p.net)], ['Profit net par item', fmt(f.unit)], ['Quantité conseillée', nf0.format(f.Q)], ['Capital engagé', fmt(f.cap)]);
     if (p.how === 'ah') rows.push(['BIN en vente', nf0.format(p.ah.n)], ['2e plus bas BIN', isFinite(p.ah.p2) ? price(p.ah.p2) : '–'], ['Ventes AH observées', p.sales ? p.sales.n + ' en ' + fmtT(p.sales.obsH) : 'mesure en cours']);
     if (p.b) rows.push(['Achats instantanés / sem. (produit)', fmt(p.b.buyH * 168)]);
@@ -615,12 +626,12 @@ function card(f, i) {
   if (f.rs === false) tags.push('<span class="tag bad">Recette bloquée</span>');
   else if (f.rs === null && f.req) tags.push('<span class="tag warn">' + esc(f.req) + ' ?</span>');
   if (f.R.some(r => r[0] === 'bad')) tags.push('<span class="tag bad">Signal d\'alerte</span>');
-  const t = f.type === 'bz' ? f.tB + f.tS : Math.max(f.tIn, f.tF) + f.tOut;
+  const t = f.type === 'bz' ? f.tB + f.tS : f.tCycle;
   return '<details class="flip" data-i="' + i + '"><summary>' +
     '<div class="nm"><b>' + icon(f) + esc(f.name) + '</b><div class="tags">' + tags.join('') + '</div></div>' +
     '<div class="m"><span>Profit / h</span><strong class="pos">' + fmt(f.ph) + '</strong></div>' +
     '<div class="m"><span>Par cycle (' + nf0.format(f.Q) + ')</span><strong>' + fmt(f.cyc) + '</strong><span>marge ' + pct(f.mg) + '</span></div>' +
-    '<div class="m"><span>Capital · durée</span><strong>' + fmt(f.cap) + '</strong><span>' + fmtT(t) + '</span></div>' +
+    '<div class="m"><span>Capital · durée du cycle</span><strong>' + fmt(f.cap) + '</strong><span>' + fmtT(t) + '</span></div>' +
     '<div class="m"><span>Risque · difficulté</span><strong class="' + riskCls(f.risk) + '">' + riskTxt(f.risk) + '</strong><div class="meter" aria-label="Difficulté ' + f.diff + ' sur 5">' + [1,2,3,4,5].map(k => '<i class="' + (k <= f.diff ? 'on' : '') + '"></i>').join('') + '</div></div>' +
     '</summary><div class="body"></div></details>';
 }
