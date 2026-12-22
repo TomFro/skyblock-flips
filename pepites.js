@@ -11,7 +11,7 @@ const BOOKS = ['PROSPERITY', 'SMARTY_PANTS', 'LAPIDARY', 'FEAST', 'CHARM', 'PEST
 const UNSURE = new Set(['MARSHROOM', 'ROCK_GEMSTONE', 'DRILL_ENGINE', 'PETRIFIED_STARFALL', 'LOTUS_GOLD', 'LOTUS_DIAMOND', 'ENCHANTED_FERMENTED_SPIDER_EYE']);
 // Fusions relues une par une ; les autres viennent des mêmes règles du wiki mais ne sont jamais « pépite ».
 const FUSED = new Set(['DAEMON', 'ETHERDRAKE', 'HIDEONCAVE', 'CHOCOBUN', 'QUAKE', 'FOLF', 'SYLVAN', 'BAMBLOOM', 'KIWI', 'GOLDFIN', 'MORAY_EEL', 'GROVE'].map(x => 'SHARD_' + x));
-const NPC_DAY = 5e8, MIN_DAY = 2e6, MAX_HAND_H = 0.75, MAX_ORDER = 71680, GEMS_PER_FAM = 4;
+const NPC_DAY = 5e8, MIN_DAY = 2e6, MAX_HAND_H = 0.75, MAX_ORDERS = 3, GEMS_PER_FAM = 4;
 // Un buy order très loin sous le prix de vente est vite surenchéri : on compte au moins 40 % du prix de vente.
 const LOW = 0.4, buyAt = (bid, ask) => Math.max(bid, ask * LOW);
 const med = a => { const b = a.slice().sort((x, y) => x - y), n = b.length; return n ? (b[(n - 1) >> 1] + b[n >> 1]) / 2 : 0; };
@@ -20,6 +20,8 @@ const part = (a, f) => a.length ? a.filter(f).length / a.length : 0;
 function compute(C) {
   const {D, S, T, neu2bz, bz2neu, npcOf, reqState} = C;
   if (!D.hist || !D.hist.p || !D.bz) return [];
+  // au plus un order plein par jour, ou 3 pour les items limités à 256 par order
+  const orderCap = id => { const m = C.orderMax(id); return m < 1000 ? m * MAX_ORDERS : m; };
   const capMax = S.capital * S.share / 100, out = [], cache = {};
 
   // carnet + historique d'un produit
@@ -64,7 +66,7 @@ function compute(C) {
     const now = (o.ask - 0.1) * r.n * (1 - T) - cost, mid = med(off), unit = Math.min(now, mid);
     const ok = part(off, v => v > 0), okI = part(ins, v => v > 0), mg = unit / cost;
     if (unit <= 0 || mg < 0.04 || ok < 0.9 || now < 0.4 * mid) return;
-    const flow = Math.min(o.getOut / r.n, ...parts.map(p => Math.min(p.m.getIn, MAX_ORDER) / p.q));
+    const flow = Math.min(o.getOut / r.n, ...parts.map(p => Math.min(p.m.getIn, orderCap(p.m.id)) / p.q));
     const Q = Math.floor(Math.min(flow, capMax / cost, x.max || Infinity, MAX_HAND_H * 3600 / x.sec));
     if (Q < 1) return;
     const instaCost = coins + parts.reduce((s, p) => s + p.m.ask * p.q, 0);
@@ -116,7 +118,7 @@ function compute(C) {
     const bids = rows.map(x => x[0]), mb = med(bids), neu = bz2neu(id), npc = npcOf(neu);
     if (npc && m.inDay * 7 >= 1500) {
       const buy = Math.max(m.bid, mb) + 0.1, unit = npc - buy, bulk = /^FLAWLESS_.*_GEM$/.test(id) ? 36 : 2304;
-      const Q = Math.floor(Math.min(m.getIn, capMax / buy, NPC_DAY / npc, MAX_ORDER, MAX_HAND_H * 60 * bulk));
+      const Q = Math.floor(Math.min(m.getIn, capMax / buy, NPC_DAY / npc, orderCap(id), MAX_HAND_H * 60 * bulk));
       if (unit >= buy * 0.03 && unit * bulk >= 2e5 && Q >= 1) {
         const ok = part(bids, x => npc > x * 1.02);
         if (ok >= 0.9) push({fam: 'npc', neu, Q, n: 1, cost: buy, unit, mg: unit / buy, ok, okI: 1, okN: bids.length, exit: unit, exitNow: unit, parts: [{m, q: 1, neu}], coins: 0, o: m, sell: npc, npcShare: Q * npc / NPC_DAY, hand: Math.ceil(Q / bulk) / 60, tIn: 24 * Q / m.getIn, tOut: 0, rs: true});
@@ -133,7 +135,7 @@ function compute(C) {
     }
     flat /= rows.length - 1; const fwd = fw / fn, ok = part(rows, x => x[1] * (1 - T) > x[0]);
     if (unit <= 0 || now < 0.4 * base || flat < 0.5 || fwd < 0.85 || ok < 0.9 || lastB < 0.9 * mb || m.bid > mb * 1.1 || unit < 0.04 * cost || unit > 0.6 * cost) continue;
-    const Q = Math.floor(Math.min(m.getIn, m.getOut, capMax / cost));
+    const Q = Math.floor(Math.min(m.getIn, m.getOut, orderCap(id), capMax / cost));
     if (Q < 1) continue;
     push({fam: 'order', neu, Q, n: 1, cost, unit, mg: unit / cost, ok, okI: 0.8, okN: rows.length, exit: null, exitNow: 1, flat, fwd, maxBuy: mb * 1.03, parts: [{m, q: 1, neu}], coins: 0, o: m, sell: m.ask - 0.1, hand: 0.1, tIn: 24 * Q / m.getIn, tOut: 24 * Q / m.getOut, rs: true});
   }
@@ -171,10 +173,10 @@ function card(f, i, C) {
 function explain(f, C) {
   const {esc, fmt, nf0, pct, price, fmtT} = C, st = [], dos = [], no = [];
   const nm = p => esc(/^SHARD_/.test(p.m.id) ? 'Shard ' + shard(p.m.id)  : C.nameOf(p.neu).replace(/%%\w+%%/g, '')), N = nf0.format(f.Q);
-  const buy = f.parts.map(p => '<b>' + nf0.format(Math.ceil(p.q * f.Q)) + ' × ' + nm(p) + '</b> à ' + price(p.m.bid + 0.1)).join(' ; ');
+  const split = p => { const q = Math.ceil(p.q * f.Q), m = C.orderMax(p.m.id); return q > m ? ' (en ' + Math.ceil(q / m) + ' orders, ' + nf0.format(m) + ' max chacun)' : ''; };
+  const buy = f.parts.map(p => '<b>' + nf0.format(Math.ceil(p.q * f.Q)) + ' × ' + nm(p) + '</b> à ' + price(p.m.bid + 0.1) + split(p)).join(' ; ');
   if (f.req) st.push('Prérequis : <b>' + esc(f.req) + '</b>' + (f.rs === true && f.fam !== 'fusion' ? ' (débloqué)' : ' (à vérifier)') + '.');
   st.push('Place en <b>buy order</b> : ' + buy + (f.coins ? ', et garde ' + fmt(f.coins * f.Q) + ' coins pour le PNJ' : '') + '. Remplissage estimé : ' + fmtT(f.tIn) + '.');
-  if (f.fam === 'livres' && f.parts[0].q * f.Q > 256) dos.push('Un buy order de livres est limité à 256 : fais-en plusieurs, l\'un après l\'autre.');
   if (f.parts.some(p => p.m.ask * LOW > p.m.bid)) dos.push('Le buy order actuel est très bas face au prix de vente : le profit est calculé avec un achat plus cher, car tu te feras sûrement surenchérir.');
   if (f.fam === 'fusion') {
     st.push('À la <b>Fusion Machine</b> (Tangleburg, Galatea), mets ' + f.parts.map(p => p.q + ' ' + nm(p)).join(' + ') + ' et choisis <b>' + esc(f.name) + '</b>. Chaque fusion donne 2 shards.');

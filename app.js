@@ -49,7 +49,7 @@ const D = {bz:null, bzLive:false, bzTime:0, items:{}, rec:null, hist:null, mayor
   ah:null, ahTime:0, ahLoading:false, coll:null, unlocked:null, profileName:''};
 const track = {};           // suivi des undercuts pendant la session : id -> {b,a,ch,t0}
 let FLIPS = [], DAY = [], shown = 40;
-const dayCtx = () => ({D, S, T: tax(), neu2bz, bz2neu, npcOf, nameOf, tierOf, histOf, reqState, esc, fmt, nf0, pct, price, fmtT, icon, riskCls, riskTxt});
+const dayCtx = () => ({D, S, T: tax(), neu2bz, bz2neu, npcOf, nameOf, tierOf, histOf, reqState, orderMax, esc, fmt, nf0, pct, price, fmtT, icon, riskCls, riskTxt});
 
 /* ====================== Identifiants ====================== */
 const bz2neu = id => { const m = id.match(/^ENCHANTMENT_(.+)_(\d+)$/); return m ? m[1] + '-' + m[2] : id.replace(':', '-'); };
