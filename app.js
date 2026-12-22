@@ -301,10 +301,11 @@ function book(id) {
   const p = D.bz[id]; if (!p) return null;
   const q = p.quick_status, ss = p.sell_summary, bs = p.buy_summary;
   const bid = ss[0]?.pricePerUnit || 0, ask = bs[0]?.pricePerUnit || 0;
-  const near = (arr, top, dir) => arr.filter(o => dir > 0 ? o.pricePerUnit >= top * 0.995 : o.pricePerUnit <= top * 1.005).reduce((s, o) => s + o.orders, 0);
+  // ordres qui se battent pour la première place : à 0,5 % du meilleur prix (au moins un cran de 0,1)
+  const near = (arr, top, key) => arr.filter(o => Math.abs(o.pricePerUnit - top) <= Math.max(top * 0.005, 0.11)).reduce((s, o) => s + o[key], 0);
   const h = histOf(id);
   const t = track[id], mins = t ? (Date.now() - t.t0) / 6e4 : 0;
-  return {id, bid, ask, sellH: q.sellMovingWeek / 168, buyH: q.buyMovingWeek / 168, compB: ss.length ? near(ss, bid, 1) : 0, compS: bs.length ? near(bs, ask, -1) : 0,
+  return {id, bid, ask, sellH: q.sellMovingWeek / 168, buyH: q.buyMovingWeek / 168, compB: near(ss, bid, 'orders'), compS: near(bs, ask, 'orders'), volB: near(ss, bid, 'amount'), volS: near(bs, ask, 'amount'),
     topAskAmt: bs[0]?.amount || 0, ask2: bs[1]?.pricePerUnit || 0, topBidAmt: ss[0]?.amount || 0, bid2: ss[1]?.pricePerUnit || 0,
     ss, bs, h, uc: mins >= 3 ? t.ch / mins : null, mins};
 }
@@ -321,7 +322,22 @@ function histOf(id) {
   const cv = mean ? Math.sqrt(bids.reduce((s, x) => s + (x - mean) ** 2, 0) / bids.length) / mean : 0;
   return {mb, ma, cv, n: pts.length, src: 'photos du site', days: (D.hist.t[D.hist.t.length - 1] - D.hist.t[0]) / 86400};
 }
-const share = comp => clamp(1 / (1 + 0.5 * comp), 0.12, 1);
+const share = comp => clamp(1 / (1 + 0.5 * comp), 0.04, 1);
+/* --- Remplissage d'un order ---
+   Le bazar sert d'abord le meilleur prix : tant que d'autres ordres te repassent devant, leur quantité part avant la tienne.
+   Un délai est une liste de contraintes [attente fixe en h, débit en items/h] ; remplir Q items prend le max de attente + Q / débit.
+   - ta part du flux quand n ordres se relaient en tête ;
+   - la file : la moitié des quantités concurrentes passe avant toi si tu te replaces (actif), toutes si tu dors (nuit). */
+const queueH = (flow, vol) => vol > 0 ? vol * (S.mode === 'nuit' ? 1 : 0.5) / flow : 0;
+const fillPlan = (flow, comp, vol) => [[0, flow * share(comp)], [queueH(flow, vol), flow]];
+const fillT = (plan, q) => plan.reduce((t, [w, r]) => Math.max(t, w + q / r), 0);
+const fillQ = (plan, h) => plan.reduce((q, [w, r]) => Math.min(q, (h - w) * r), Infinity);
+const planWait = plan => plan.reduce((t, [w]) => Math.max(t, w), 0);
+const volAbove = (b, p) => b.ss.filter(o => o.pricePerUnit >= p).reduce((s, o) => s + o.amount, 0);
+
+/* Creux : buy orders tombés plus de 25 % sous leur bas habituel alors que la vente tient. Les autres remontent leurs ordres
+   (hausse médiane de 40 % à la photo suivante sur l'historique du site) : on compte ce coût-là, pas le prix du creux. */
+const holeP = b => b.h && b.h.lo && b.bid < b.h.lo * 0.75 && b.ask > b.h.ma * 0.95 ? Math.min(b.h.lo, b.bid * 1.4) : 0;
 
 /* --- Analyse de risque commune d'un carnet --- */
 function bookRisks(b, side) {
@@ -329,7 +345,7 @@ function bookRisks(b, side) {
   if (b.h) {
     const devB = b.h.mb ? b.bid / b.h.mb - 1 : 0, devA = b.h.ma ? b.ask / b.h.ma - 1 : 0;
     if (devB > 0.3) { risk += 30; R.push(['bad', 'Buy orders ' + pct(devB) + ' au-dessus de la médiane 7 j : possible manipulation (prix gonflé pour piéger les flippers).']); }
-    else if (devB < -0.25) R.push(['gain', 'Prix d\'achat ' + pct(-devB) + ' sous la médiane 7 j : bon point d\'entrée si ce n\'est pas un effondrement durable.']);
+    else if (devB < -0.25 && !holeP(b)) R.push(['gain', 'Prix d\'achat ' + pct(-devB) + ' sous la médiane 7 j : bon point d\'entrée si ce n\'est pas un effondrement durable.']);
     if (side !== 'buy' && devA > 0.4) { risk += 25; R.push(['bad', 'Sell offers ' + pct(devA) + ' au-dessus de la médiane 7 j : le prix de revente risque de retomber avant que tu vendes.']); }
     if (side !== 'buy' && devA < -0.3) { risk += 15; R.push(['warn', 'Prix de vente ' + pct(-devA) + ' sous la médiane 7 j : marché en baisse ou vente massive en cours.']); }
     if (b.h.trend && b.h.trend < 0.6) { risk += 15; R.push(['warn', 'Le volume échangé a chuté de ' + pct(1 - b.h.trend) + ' sur la semaine : la demande se tarit.']); }
@@ -346,6 +362,11 @@ function bookRisks(b, side) {
   return {risk, R};
 }
 
+const holeTxt = b => 'Buy orders tombés à ' + price(b.bid) + ', bien sous leur bas habituel (' + price(b.h.lo) + ') : ils devraient vite remonter, le profit est donc calculé avec un achat à ' + price(holeP(b)) + '.';
+function queueRisk(R, w, side, name) {
+  if (w > horizon() * 0.25) R.push(['warn', (name ? name + ' : f' : 'F') + 'ile d\'attente ' + (side === 'achat' ? 'à l\'achat' : 'à la vente') + ' : environ ' + fmtT(w) + ' avant que ton order commence à se remplir, vu les quantités des concurrents.']);
+}
+
 /* --- 1. Flips d'orders au bazar --- */
 function bazaarFlips(out) {
   const T = tax(), H = horizon(), cap = S.capital * S.share / 100;
@@ -355,15 +376,17 @@ function bazaarFlips(out) {
     // prix gonflés (manipulation) : achat visé à la médiane 7 j, vente comptée à la médiane 7 j
     const manipB = !!(b.h && b.h.mb && b.bid > b.h.mb * 1.15 && b.h.mb + 0.1 < b.ask);
     const inflS = !!(b.h && b.h.hi && b.ask > b.h.hi * 1.05);
-    const buyP = manipB ? b.h.mb + 0.1 : b.bid + 0.1;
+    const hole = holeP(b), buyP = manipB ? b.h.mb + 0.1 : hole || b.bid + 0.1;
     const sellP = inflS ? Math.max(b.h.ma, buyP + 0.2) : b.ask - 0.1;
     const unit = sellP * (1 - T) - buyP;
     if (unit <= 0) continue;
-    const fB = b.sellH * (manipB ? 0.15 : share(b.compB)), fS = b.buyH * share(b.compS) * (inflS ? 0.5 : 1);
-    if (fB <= 0 || fS <= 0) continue;
-    const Q = Math.floor(Math.min(orderMax(id), cap / buyP, Math.min(fB, fS) * H));
+    if (b.sellH <= 0 || b.buyH <= 0) continue;
+    const pB = manipB ? fillPlan(b.sellH * 0.15, 0, volAbove(b, buyP)) : fillPlan(b.sellH, b.compB, b.volB);
+    const pS = fillPlan(b.buyH * (inflS ? 0.5 : 1), b.compS, b.volS);
+    // quantité qui se remplit et se revend vraiment dans l'horizon ; rien si la file devant toi le dépasse déjà
+    const Q = Math.floor(Math.min(orderMax(id), cap / buyP, fillQ(pB, H), fillQ(pS, H)));
     if (Q < 1) continue;
-    const tB = Q / fB, tS = Q / fS;
+    const tB = fillT(pB, Q), tS = fillT(pS, Q);
     const cyc = Q * unit, ph = cyc / Math.max(tB, tS, 1 / 6);
     const mg = unit / buyP;
     const {risk: r0, R} = bookRisks(b, 'both');
@@ -373,29 +396,34 @@ function bazaarFlips(out) {
     if (Q * buyP > 0.5 * S.capital) { risk += 10; R.push(['warn', 'Immobilise une grosse partie de ton capital.']); }
     const npc = npcOf(bz2neu(id));
     if (npc && npc >= buyP * 0.9) R.push(['gain', 'Plancher PNJ : le PNJ rachète ' + price(npc) + ' pièce, ta perte max est limitée.']);
+    queueRisk(R, planWait(pB), 'achat'); queueRisk(R, planWait(pS), 'vente');
     let diff = 1;
     if (b.compB + b.compS >= 8 || (b.uc != null && b.uc > 1)) diff++;
     if (tB + tS > H * 1.5) diff++;
     if (mg < 0.03) diff++;
     if (risk >= 40) diff++;
+    if (hole) { risk += 15; R.push(['warn', holeTxt(b)]); }
     if (manipB) R.push(['warn', 'Buy orders gonflés à ' + price(b.bid) + ' (médiane 7 j ' + price(b.h.mb) + ') : le calcul suppose un buy order à la médiane, sans suivre le prix (remplissage plus lent).']);
     if (inflS) R.push(['warn', 'Sell offers gonflés à ' + price(b.ask) + ' (au-dessus du haut habituel ' + price(b.h.hi) + ') : le profit est compté sur la médiane, ' + price(b.h.ma) + '.']);
-    out.push(mk({type: 'bz', id, neu: bz2neu(id), Q, buyP, sellP, manipB, inflS, unit, tB, tS, cyc, ph, mg, cap: Q * buyP, risk, R, diff, b, fB, fS}));
+    out.push(mk({type: 'bz', id, neu: bz2neu(id), Q, buyP, sellP, hole, manipB, inflS, unit, tB, tS, cyc, ph, mg, cap: Q * buyP, risk, R, diff, b, wait: Math.max(planWait(pB), planWait(pS))}));
   }
 }
 
+// sans aucune vente instantanée, un order ne se remplit jamais
+const orderPlan = (flow, comp, vol) => flow > 0 ? fillPlan(flow, comp, vol) : [[Infinity, 1]];
+
 /* --- Coût d'acquisition d'un ingrédient (récursif) --- */
 function acquire(neu, depth, seen) {
-  if (neu === 'SKYBLOCK_COIN') return {u: 1, how: 'coins', rate: Infinity};
+  if (neu === 'SKYBLOCK_COIN') return {u: 1, how: 'coins', rate: Infinity, plan: []};
   const bzid = neu2bz[neu];
   if (bzid) {
     const b = book(bzid);
     if (b && b.bid && b.ask) {
-      if (S.buyMode === 'insta') return {u: b.ask, how: 'insta', id: bzid, rate: b.buyH > 0 ? Infinity : 0, b};
+      if (S.buyMode === 'insta') return {u: b.ask, how: 'insta', id: bzid, rate: b.buyH > 0 ? Infinity : 0, plan: b.buyH > 0 ? [] : [[Infinity, 1]], b};
       // prix d'achat gonflé (manipulation) : on ne suit pas, on vise la médiane 7 jours, remplissage plus lent
       if (b.h && b.h.mb && b.bid > b.h.mb * 1.15 && b.h.mb + 0.1 < b.ask)
-        return {u: b.h.mb + 0.1, how: 'order', manip: true, cur: b.bid + 0.1, id: bzid, rate: b.sellH * 0.15, b};
-      return {u: b.bid + 0.1, how: 'order', id: bzid, rate: b.sellH * share(b.compB), b};
+        return {u: b.h.mb + 0.1, how: 'order', manip: true, cur: b.bid + 0.1, id: bzid, rate: b.sellH * 0.15, plan: orderPlan(b.sellH * 0.15, 0, volAbove(b, b.h.mb + 0.1)), b};
+      return {u: holeP(b) || b.bid + 0.1, hole: holeP(b), at: b.bid + 0.1, how: 'order', id: bzid, rate: b.sellH * share(b.compB), plan: orderPlan(b.sellH, b.compB, b.volB), b};
     }
   }
   if (depth > 0) {
@@ -403,23 +431,24 @@ function acquire(neu, depth, seen) {
     for (const r of RBY[neu] || []) {
       if (r.t !== 'craft' || seen.has(r.o)) continue;
       const sub = recipeCost(r, depth - 1, new Set([...seen, neu]));
-      if (sub && (!best || sub.u < best.u)) best = {u: sub.u, how: 'craft', r, parts: sub.parts, rate: sub.rate};
+      if (sub && (!best || sub.u < best.u)) best = {u: sub.u, how: 'craft', r, parts: sub.parts, rate: sub.rate, plan: sub.plan};
     }
     if (best) return best;
   }
   const n = nameOf(neu), ah = D.ah && D.ah[n];
-  if (ah && isFinite(ah.p)) return {u: ah.p, how: 'ah', rate: 2, ah};
+  if (ah && isFinite(ah.p)) return {u: ah.p, how: 'ah', rate: 2, plan: [[0, 2]], ah};
   return null;
 }
 function recipeCost(r, depth, seen) {
-  let tot = 0, rate = Infinity; const parts = [];
+  let tot = 0, rate = Infinity; const parts = [], plan = [];
   for (const [i, q] of Object.entries(r.i)) {
     const a = acquire(i, depth, seen);
     if (!a) return null;
     tot += a.u * q; rate = Math.min(rate, a.rate / q * r.n);
+    for (const [w, v] of a.plan) plan.push([w, v / q * r.n]);
     parts.push({id: i, q, a});
   }
-  return {u: tot / r.n, rate, parts};
+  return {u: tot / r.n, rate, plan, parts};
 }
 let RBY = {};
 
@@ -447,9 +476,9 @@ function saleOptions(neu) {
       // prix de vente gonflé au-dessus de son 90e centile 7 j : on compte la médiane, plus réaliste
       const infl = b.h && b.h.hi && b.ask > b.h.hi * 1.05;
       const g = infl ? Math.max(b.h.ma, b.bid) : b.ask - 0.1;
-      opts.push({how: 'offer', gross: g, net: g * (1 - T), rate: b.buyH * share(b.compS) * (infl ? 0.5 : 1), b, infl});
+      opts.push({how: 'offer', gross: g, net: g * (1 - T), plan: orderPlan(b.buyH * (infl ? 0.5 : 1), b.compS, b.volS), b, infl});
     }
-    if (b && b.bid) opts.push({how: 'insta', gross: b.bid, net: b.bid * (1 - T), rate: Infinity, b});
+    if (b && b.bid) opts.push({how: 'insta', gross: b.bid, net: b.bid * (1 - T), plan: [], b});
   }
   const name = nameOf(neu), ah = D.ah && D.ah[name];
   if (ah && isFinite(ah.p)) {
@@ -458,10 +487,10 @@ function saleOptions(neu) {
     const claimRate = p > 1e6 ? 0.01 * (derpy ? 4 : 1) : 0;
     const claim = Math.min(p * claimRate, Math.max(0, p - 1e6));
     const sales = ahSalesPerHour(name);
-    opts.push({how: 'ah', gross: p, net: p - p * list - claim, list, claim, derpy, rate: sales ? Math.max(sales.rate, 0.05) : null, ah, sales, name});
+    opts.push({how: 'ah', gross: p, net: p - p * list - claim, list, claim, derpy, plan: [[0, sales ? Math.max(sales.rate, 0.05) : 0.5]], ah, sales, name});
   }
   const npc = npcOf(neu);
-  if (npc) opts.push({how: 'npc', gross: npc, net: npc, rate: Infinity});
+  if (npc) opts.push({how: 'npc', gross: npc, net: npc, plan: []});
   return opts;
 }
 
@@ -486,26 +515,24 @@ function craftFlips(out) {
     if (!c || !c.u) continue;
     const opts = saleOptions(r.o);
     if (!opts.length) continue;
-    // meilleure sortie "patiente" (sell offer / AH / PNJ)
-    const patient = opts.filter(o => o.how !== 'insta').sort((a, b) => b.net - a.net)[0] || opts[0];
+    // meilleure sortie "patiente" (sell offer / AH / PNJ) parmi celles qui se vendent dans l'horizon
+    const patient = opts.filter(o => o.how !== 'insta' && fillQ(o.plan, H) >= 1).sort((a, b) => b.net - a.net)[0] || opts.find(o => o.how === 'insta');
+    if (!patient) continue;
     const unit = patient.net - c.u;
     const mg = unit / c.u;
     if (unit <= 0 || mg < 0.02) continue;
     const insta = opts.find(o => o.how === 'insta');
-    let outRate = patient.rate == null ? 0.5 : patient.rate;
-    let rate = Math.min(c.rate, outRate);
-    if (r.t === 'forge') rate = Math.min(rate, S.forge / Math.max(forgeH(r), 0.01) * r.n);
     const coinOnly = r.t === 'npc' && Object.keys(r.i).length === 1 && r.i.SKYBLOCK_COIN != null;
     const npcCap = coinOnly && neu2bz[r.o] ? 640 * (D.spree ? 10 : 1) : Infinity;
     // une forge se lance au moins une fois même si elle dure plus que l'horizon
     const durH = forgeH(r), batches = r.t === 'forge' ? Math.max(1, Math.floor(H / Math.max(durH, 1e-3))) : 0;
-    const flow = r.t === 'forge' ? Math.min(Math.max(rate * H, S.forge * r.n), S.forge * r.n * batches) : rate * H;
+    const flow = Math.min(fillQ(c.plan, H), fillQ(patient.plan, H), r.t === 'forge' ? S.forge * r.n * batches : Infinity);
     const buyCap = maxCrafts(c.parts) * r.n;
     const free = Math.min(cap / c.u, flow, patient.how === 'ah' ? 14 : patient.how === 'npc' ? NPC_SELL_DAY / patient.gross : Infinity, npcCap);
     const Q = Math.max(0, Math.floor(Math.min(free, buyCap)));
     if (Q < 1) continue;
-    const tIn = c.rate === Infinity ? 0.05 : Q / c.rate;
-    const tOut = patient.rate === Infinity ? 0.02 : Q / outRate;
+    const tIn = c.plan.length ? fillT(c.plan, Q) : 0.05;
+    const tOut = patient.plan.length ? fillT(patient.plan, Q) : 0.02;
     const tF = r.t === 'forge' ? Math.ceil(Q / r.n / S.forge) * durH : 0;
     // temps de manipulation : crafts, combinaisons à l'enclume, achats PNJ, mises en vente AH
     const nCr = Math.ceil(Q / r.n);
@@ -520,7 +547,10 @@ function craftFlips(out) {
     // risques
     let risk = 0; const R = [];
     if (patient.b) { const br = bookRisks(patient.b, 'sell'); risk += br.risk; R.push(...br.R); }
+    queueRisk(R, planWait(patient.plan), 'vente');
     for (const p of c.parts) if (p.a.b) {
+      queueRisk(R, planWait(p.a.plan), 'achat', nameOf(p.id));
+      if (p.a.hole) { risk += 15; R.push(['warn', nameOf(p.id) + ' : ' + holeTxt(p.a.b)]); }
       const h = p.a.b.h;
       if (p.a.manip) { risk += 10; R.push(['warn', nameOf(p.id) + ' : buy orders gonflés à ' + price(p.a.b.bid) + ' (médiane 7 j ' + price(h.mb) + ', possible manipulation). Le calcul suppose que tu places ton order vers la médiane sans suivre : remplissage plus lent.']); }
       else if (h && h.mb && p.a.b.bid > h.mb * 1.3) { risk += 15; R.push(['warn', nameOf(p.id) + ' coûte ' + pct(p.a.b.bid / h.mb - 1) + ' de plus que sa médiane 7 j.']); }
@@ -558,17 +588,21 @@ if (gate) R.push(['warn', 'PNJ temporaire : ' + (r.npc || 'il') + ' vend cet ite
       R.push([instaUnit > 0 ? 'gain' : 'warn', instaUnit > 0 ? 'Même en vente instantanée tu gagnes ' + fmt(instaUnit) + ' / item : sortie de secours sûre.' : 'En vente instantanée tu perdrais ' + fmt(-instaUnit) + ' / item : ne vends qu\'en sell offer.']);
       if (instaUnit <= 0) risk += 5;
     }
-    out.push(mk({type: r.t, r, neu: r.o, Q, unit, cost: c.u, c, patient, insta, tIn, tOut, tF, cyc, ph, mg, cap: Q * c.u, risk, R, diff: Math.min(diff, 5), req: r.req, rs, tHand, tCycle, phScore, perSlotDay, capped: free >= buyCap + r.n}));
+    out.push(mk({type: r.t, r, neu: r.o, Q, unit, cost: c.u, c, patient, insta, tIn, tOut, tF, cyc, ph, mg, cap: Q * c.u, risk, R, diff: Math.min(diff, 5), req: r.req, rs, tHand, tCycle, phScore, perSlotDay, compIn: orderComp(c.parts), wait: Math.max(planWait(c.plan), planWait(patient.plan)), capped: free >= buyCap + r.n}));
   }
 }
+
+// concurrence sur l'ingrédient le plus disputé, y compris ceux des crafts intermédiaires
+const orderComp = parts => parts.reduce((m, p) => Math.max(m, p.a.how === 'order' ? p.a.b.compB : p.a.parts ? orderComp(p.a.parts) : 0), 0);
 
 function mk(f) {
   f.diff = clamp(f.diff, 1, 5);
   f.risk = clamp(Math.round(f.risk), 0, 100);
   const compB = f.b ? f.b.compB : f.patient && f.patient.b ? f.patient.b.compS : 0;
   const compS = f.b ? f.b.compS : 0;
-  f.crowded = (compB + compS) >= 8 && (f.b ? f.b.buyH * 168 > 2e5 : true);
-  f.gem = !f.crowded && (compB + compS) <= 3 && f.mg >= 0.04 && f.risk < 35 && f.ph >= 2e5;
+  f.crowded = (compB + compS) >= 8 && (f.b ? f.b.buyH * 168 > 2e5 : true) || f.compIn >= 12;
+  // pépite : peu d'ordres en face, à l'achat comme à la vente, et une file qui laisse vraiment ton order passer
+  f.gem = !f.crowded && (compB + compS) <= 3 && !(f.compIn > 5) && f.wait <= horizon() * 0.25 && f.mg >= 0.04 && f.risk < 35 && f.ph >= 2e5;
   f.name = nameOf(f.neu);
   f.tier = tierOf(f.neu);
   return f;
@@ -606,8 +640,8 @@ function explain(f) {
   const T = tax(), steps = [], dos = [], donts = [], rows = [];
   if (f.type === 'bz') {
     const b = f.b, beB = f.sellP * (1 - T) - 0.1, beS = (f.buyP + 0.1) / (1 - T);
-    steps.push('Ouvre le bazar sur <b>' + esc(f.name) + '</b> et place un <b>buy order de ' + nf0.format(f.Q) + '</b> à <b>' + price(f.buyP) + '</b>' + (f.manipB ? ', la médiane 7 j. Ne suis pas le meilleur ordre actuel à ' + price(b.bid) + ', gonflé par une manipulation.' : ' (0,1 au-dessus du meilleur ordre actuel à ' + price(b.bid) + ').'));
-    steps.push('Remplissage estimé : <b>' + fmtT(f.tB) + '</b>. Le flux de ventes instantanées est de ' + fmt(b.sellH) + ' / h et ' + b.compB + ' ordre(s) sont déjà à ce prix, tu en captes environ ' + pct(share(b.compB)) + '.');
+    steps.push('Ouvre le bazar sur <b>' + esc(f.name) + '</b> et place un <b>buy order de ' + nf0.format(f.Q) + '</b> à <b>' + price(f.hole ? b.bid + 0.1 : f.buyP) + '</b>' + (f.manipB ? ', la médiane 7 j. Ne suis pas le meilleur ordre actuel à ' + price(b.bid) + ', gonflé par une manipulation.' : ' (0,1 au-dessus du meilleur ordre actuel à ' + price(b.bid) + ').'));
+    steps.push('Remplissage estimé : <b>' + fmtT(f.tB) + '</b>. Le flux de ventes instantanées est de ' + fmt(b.sellH) + ' / h et ' + b.compB + ' ordre(s) se battent déjà autour de ce prix, pour ' + nf0.format(b.volB) + ' items. Si l\'order n\'a pas bougé au bout de ce délai, annule-le et passe à un autre flip.');
     steps.push('Dès que des items arrivent, mets-les en <b>sell offer à ' + price(f.inflS ? b.ask - 0.1 : f.sellP) + '</b> (0,1 sous le meilleur à ' + price(b.ask) + '), sans attendre que tout l\'order soit rempli. Vente estimée : <b>' + fmtT(f.tS) + '</b>.' + (f.inflS ? ' Le profit affiché suppose que le prix retombe à sa médiane (' + price(f.sellP) + ').' : ''));
     steps.push('Quand tu es undercut, replace-toi tant que tu restes dans la zone rentable : buy order jusqu\'à <b>' + price(beB) + '</b> max, sell offer jusqu\'à <b>' + price(beS) + '</b> min.');
     dos.push('Vérifie l\'order toutes les ' + (b.uc != null && b.uc > 1 ? '2 à 3 minutes, la concurrence est active' : (S.mode === 'nuit' ? 'heures : ce flip tient bien sur la durée' : '10 à 15 minutes')) + '.');
@@ -620,15 +654,15 @@ function explain(f) {
     if (f.buyP < 10) donts.push('Item très bon marché : plus de 3 buy orders d\'affilée peut déclencher le cooldown anti-spam du bazar.');
     rows.push(['Prix d\'achat (buy order)', price(f.buyP)], ['Prix de vente (sell offer)', price(f.sellP)], ['Taxe bazar', new Intl.NumberFormat('fr-FR', {maximumFractionDigits: 3}).format(T * 100) + ' %'], ['Profit net par item', fmt(f.unit)],
       ['Quantité conseillée', nf0.format(f.Q)], ['Capital engagé', fmt(f.cap)], ['Ventes instantanées / sem.', fmt(b.sellH * 168)], ['Achats instantanés / sem.', fmt(b.buyH * 168)],
-      ['Ordres au meilleur prix (achat / vente)', b.compB + ' / ' + b.compS], ['Undercuts mesurés', b.uc == null ? 'mesure en cours (' + Math.round(b.mins) + ' min)' : nf1.format(b.uc) + ' / min']);
+      ['Ordres au meilleur prix (achat / vente)', b.compB + ' / ' + b.compS], ['Quantité en concurrence (achat / vente)', fmt(b.volB) + ' / ' + fmt(b.volS)], ['Undercuts mesurés', b.uc == null ? 'mesure en cours (' + Math.round(b.mins) + ' min)' : nf1.format(b.uc) + ' / min']);
   } else {
     const r = f.r, c = f.c, nOut = Math.ceil(f.Q / r.n);
     if (f.req) steps.push('Prérequis : <b>' + esc(f.req) + '</b>' + (f.rs === true ? ' (débloqué)' : f.rs === false ? ' (<span class="neg">non débloqué</span>)' : ' (à vérifier)') + '.');
     const buyLines = c.parts.map(p => {
       const q = p.q * nOut, n = esc(nameOf(p.id)), a = p.a;
       if (a.how === 'coins') return fmt(q) + ' coins';
-      if (a.how === 'order' && a.manip) return '<b>' + nf0.format(q) + ' × ' + n + '</b> en buy order à <b>' + price(a.u) + '</b>, la médiane 7 j. Ne suis pas le prix actuel de ' + price(a.cur) + ', gonflé par une manipulation (≈ ' + fmtT(q / a.rate) + ', remplissage incertain)';
-      if (a.how === 'order') return '<b>' + nf0.format(q) + ' × ' + n + '</b> en buy order à ' + price(a.u) + ' (≈ ' + fmtT(q / a.rate) + ')';
+      if (a.how === 'order' && a.manip) return '<b>' + nf0.format(q) + ' × ' + n + '</b> en buy order à <b>' + price(a.u) + '</b>, la médiane 7 j. Ne suis pas le prix actuel de ' + price(a.cur) + ', gonflé par une manipulation (≈ ' + fmtT(fillT(a.plan, q)) + ', remplissage incertain)';
+      if (a.how === 'order') return '<b>' + nf0.format(q) + ' × ' + n + '</b> en buy order à ' + price(a.at) + (a.hole ? ' (compté à ' + price(a.u) + ', le prix devrait remonter)' : '') + ' (≈ ' + fmtT(fillT(a.plan, q)) + ')';
       if (a.how === 'insta') return '<b>' + nf0.format(q) + ' × ' + n + '</b> en achat instantané à ' + price(a.u);
       if (a.how === 'ah') return '<b>' + nf0.format(q) + ' × ' + n + '</b> à l\'AH, BIN vers ' + fmt(a.u);
       return '<b>' + nf0.format(q) + ' × ' + n + '</b> à crafter toi-même (' + a.parts.map(x => nf0.format(x.q * q / a.r.n) + ' × ' + esc(nameOf(x.id))).join(', ') + ')';
@@ -663,7 +697,7 @@ function explain(f) {
   const why = [['', 'Profit estimé : ' + fmt(f.ph) + ' / h sur l\'horizon ' + (S.mode === 'nuit' ? 'nuit (10 h)' : 'actif (1 h)') + '.']].concat(f.R);
   if (f.listed) why.push(['warn', 'Listé en haut des sites de flips (classement par profit unitaire ou profit x volume) : beaucoup de joueurs le voient (score -25 %).']);
   if (f.crowded) why.push(['warn', 'Très surveillé : beaucoup d\'ordres au même prix, c\'est le genre de flip listé partout (score -20 %).']);
-  if (f.gem) why.push(['gain', 'Pépite : peu de concurrence pour une marge correcte (score +15 %).']);
+  if (f.gem) why.push(['gain', 'Pépite : peu d\'ordres concurrents à l\'achat et à la vente, file d\'attente courte, marge correcte (score +15 %).']);
   why.push(['', 'Difficulté ' + f.diff + ' / 5 : score -' + Math.round((f.diff - 1) * 13) + ' %. Risque ' + f.risk + ' / 100.']);
   const ext = 'https://sky.coflnet.com/item/' + encodeURIComponent(f.type === 'bz' ? f.id : f.neu);
   return '<div><h4>Comment faire</h4><ol>' + steps.map(s => '<li>' + s + '</li>').join('') + '</ol>' +
