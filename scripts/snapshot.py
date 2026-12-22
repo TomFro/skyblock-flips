@@ -26,7 +26,7 @@ json.dump(slim, open('data/snap/bazaar.json', 'w'), separators=(',', ':'))
 try:
     items = get('/resources/skyblock/items')
     json.dump({'success': True, 'items': [
-        {k: it[k] for k in ('id', 'name', 'tier', 'npc_sell_price', 'category') if k in it}
+        {k: it[k] for k in ('id', 'name', 'tier', 'npc_sell_price', 'category', 'unstackable') if k in it}
         for it in items['items']]}, open('data/snap/items.json', 'w'), separators=(',', ':'))
 except Exception as e:
     print('items: échec', e)
