@@ -83,20 +83,50 @@ async function loadStatic() {
   } catch (e) {
     try { const it = await getJSON('data/snap/items.json'); for (const x of it.items) D.items[x.id] = x; } catch (e2) {}
   }
-  try {
-    D.mayor = await getJSON(API + '/resources/skyblock/election');
-  } catch (e) { D.mayor = await getJSON('data/snap/election.json').catch(() => null); }
-  const names = [];
-  const m = D.mayor && D.mayor.mayor;
+  await loadMayor();
+}
+
+/* --- Maire : rechargé régulièrement, il change pendant que la page reste ouverte --- */
+async function loadMayor() {
+  try { D.mayor = await getJSON(API + '/resources/skyblock/election'); }
+  catch (e) { if (!D.mayor) D.mayor = await getJSON('data/snap/election.json').catch(() => null); }
+  const names = [], perks = [], m = D.mayor && D.mayor.mayor;
   if (m) { names.push(m.name); if (m.minister) names.push(m.minister.name); }
   D.mayorName = m ? m.name + (m.minister ? ' (ministre : ' + m.minister.name + ')' : '') : 'inconnu';
-  const perks = [];
   if (m) { for (const p of m.perks || []) perks.push(p.name); if (m.minister && m.minister.perk) perks.push(m.minister.perk.name); }
   D.perks = perks;
-  D.derpy = names.some(n => /derpy/i.test(n)) || perks.some(n => /quad taxes/i.test(n));
-  D.taxMult = perks.some(n => /fundraising/i.test(n)) ? 2 : 1;
-  D.spree = perks.some(n => /shopping spree/i.test(n));
+  D.derpy = names.some(n => /derpy/i.test(n)) || hasPerk(/quad taxes/i);
+  D.taxMult = hasPerk(/fundraising/i) ? 2 : 1;
+  D.spree = hasPerk(/shopping spree/i);
+  D.forgeMult = hasPerk(/molten forge/i) ? 0.75 : 1;
 }
+const hasPerk = re => (D.perks || []).some(n => re.test(n));
+
+/* --- PNJ qui ne sont là que pour un maire, un événement ou une saison --- */
+// Calendrier SkyBlock : 1 jour = 20 min, 31 jours par mois, 12 mois par an (mois 0 = début du printemps).
+function sbDate(t = Date.now()) {
+  const s = Math.floor(t / 1000) - 1560275700;
+  return {year: Math.floor(s / 446400) + 1, month: Math.floor(s % 446400 / 37200), day: Math.floor(s % 37200 / 1200) + 1};
+}
+const realMonth = () => new Date().getUTCMonth() + 1;
+const cycleYear = n => () => sbDate().year % 12 === n;
+const FIESTA = {ok: () => hasPerk(/mining fiesta/i), when: 'pendant la Mining Fiesta (atout de Cole)'};
+const GREAT_SPOOK = {ok: () => realMonth() === 10, when: 'pendant le Great Spook, en octobre'};
+const NPC_GATE = {
+  LIZ_NPC: {ok: () => hasPerk(/stock exchange/i), when: 'quand Diaz est maire ou ministre avec l\'atout Stock Exchange'},
+  DOUG_NPC: {ok: () => hasPerk(/chivalrous carnival/i), when: 'pendant le carnaval de Foxy (atout Chivalrous Carnival)'},
+  FEAR_MONGERER_NPC: {ok: () => { const d = sbDate(); return d.month === 7 && d.day >= 26 || d.month === 8 && d.day <= 3; }, when: 'autour du Spooky Festival (fin d\'automne SkyBlock)'},
+  ORINGO_NPC: {ok: () => { const d = sbDate(); return (d.month === 3 || d.month === 9) && d.day <= 3; }, when: 'pendant le Traveling Zoo'},
+  BAKER_NPC: {ok: () => { const d = sbDate(); return d.month === 11 && d.day >= 29; }, when: 'pendant le Nouvel An SkyBlock'},
+  FEAST_BAKER_SCOTT_NPC: {ok: () => { const m = sbDate().month; return m >= 6 && m <= 8 || hasPerk(/grand feast/i); }, when: 'pendant le Harvest Feast (automne SkyBlock, ou toute l\'année avec Finnegan)'},
+  LUKAS_THE_AQUARIST_NPC: {ok: cycleYear(6), when: 'pendant l\'année du Phoque (une année SkyBlock sur 12)'},
+  AGNES_NPC: {ok: cycleYear(8), when: 'pendant l\'année de la Sorcière (une année SkyBlock sur 12)'},
+  PIG_SHOP_NPC: {ok: cycleYear(11), when: 'pendant l\'année du Cochon (une année SkyBlock sur 12)'},
+  TYASHOI_ALCHEMIST_NPC: GREAT_SPOOK, VARGUL_NPC: GREAT_SPOOK
+};
+const ITEM_GATE = {FIESTA_FLASK: FIESTA, 'ATTRIBUTE_SHARD_FIESTA_FORTUNE-1': FIESTA};
+const WINTER = {ok: () => realMonth() === 12 || sbDate().month === 11, when: 'quand Jerry\'s Workshop est ouvert (décembre, ou fin d\'hiver SkyBlock)'};
+const npcGate = r => r.t !== 'npc' ? null : ITEM_GATE[r.o] || NPC_GATE[r.npcid] || (r.isl === 'winter' ? WINTER : null);
 
 async function loadBazaar() {
   let bz, live = true;
@@ -265,6 +295,9 @@ function allReqs() { return [...new Set(D.rec.recipes.map(r => r.req).filter(Boo
 
 /* ====================== Calculs ====================== */
 const tax = () => (0.0125 - 0.00125 * S.flipper) * (D.taxMult || 1);
+// Quantité max d'un seul buy order : 71 680, ou 256 pour un item qui ne s'empile pas (livres enchantés)
+const ORDER_MAX = 71680, ORDER_MAX_UNSTACK = 256, NPC_SELL_DAY = 500e6;
+const orderMax = id => id.startsWith('ENCHANTMENT_') || (D.items[id] || {}).unstackable ? ORDER_MAX_UNSTACK : ORDER_MAX;
 const horizon = () => S.mode === 'nuit' ? 10 : 1;
 function book(id) {
   const p = D.bz[id]; if (!p) return null;
@@ -330,7 +363,7 @@ function bazaarFlips(out) {
     if (unit <= 0) continue;
     const fB = b.sellH * (manipB ? 0.15 : share(b.compB)), fS = b.buyH * share(b.compS) * (inflS ? 0.5 : 1);
     if (fB <= 0 || fS <= 0) continue;
-    const Q = Math.floor(Math.min(71680, cap / buyP, Math.min(fB, fS) * H));
+    const Q = Math.floor(Math.min(orderMax(id), cap / buyP, Math.min(fB, fS) * H));
     if (Q < 1) continue;
     const tB = Q / fB, tS = Q / fS;
     const cyc = Q * unit, ph = cyc / Math.max(tB, tS, 1 / 6);
@@ -392,6 +425,20 @@ function recipeCost(r, depth, seen) {
 }
 let RBY = {};
 
+/* --- Nombre max de crafts sans dépasser un buy order (ou les BIN en vente) par ingrédient --- */
+function maxCrafts(parts) {
+  const need = {}, lim = {};
+  const walk = (ps, k) => {
+    for (const p of ps) {
+      const a = p.a, q = p.q * k;
+      if (a.how === 'craft') walk(a.parts, q / a.r.n);
+      else if (a.how !== 'coins') { need[p.id] = (need[p.id] || 0) + q; lim[p.id] = a.how === 'ah' ? a.ah.n : orderMax(a.id); }
+    }
+  };
+  walk(parts, 1);
+  return Math.min(...Object.keys(need).map(i => Math.floor(lim[i] / need[i] + 1e-9)));
+}
+
 /* --- Valeur de vente d'un produit --- */
 function saleOptions(neu) {
   const T = tax(), opts = [];
@@ -420,6 +467,8 @@ function saleOptions(neu) {
   return opts;
 }
 
+const forgeH = r => (r.dur || 0) / 3600 * (D.forgeMult || 1);
+
 /* --- 2. Crafts, forge, PNJ et enclume --- */
 function craftFlips(out) {
   const H = horizon(), cap = S.capital * S.share / 100;
@@ -433,6 +482,8 @@ function craftFlips(out) {
   for (const r of recs) {
     if (r.t === 'npc' && !Object.keys(r.i).includes('SKYBLOCK_COIN') && !Object.keys(r.i).every(i => neu2bz[i])) continue;
     if (r.t === 'npc' && (r.isl === 'rift' || /BINGO/.test(r.npcid || ''))) continue;
+    const gate = npcGate(r);
+    if (gate && !gate.ok()) continue; // PNJ absent en ce moment
     const c = recipeCost(r, 2, new Set([r.o]));
     if (!c || !c.u) continue;
     const opts = saleOptions(r.o);
@@ -445,17 +496,19 @@ function craftFlips(out) {
     const insta = opts.find(o => o.how === 'insta');
     let outRate = patient.rate == null ? 0.5 : patient.rate;
     let rate = Math.min(c.rate, outRate);
-    if (r.t === 'forge') rate = Math.min(rate, S.forge / Math.max(r.dur / 3600, 0.01) * r.n);
+    if (r.t === 'forge') rate = Math.min(rate, S.forge / Math.max(forgeH(r), 0.01) * r.n);
     const coinOnly = r.t === 'npc' && Object.keys(r.i).length === 1 && r.i.SKYBLOCK_COIN != null;
     const npcCap = coinOnly && neu2bz[r.o] ? 640 * (D.spree ? 10 : 1) : Infinity;
     // une forge se lance au moins une fois même si elle dure plus que l'horizon
-    const durH = (r.dur || 0) / 3600, batches = r.t === 'forge' ? Math.max(1, Math.floor(H / Math.max(durH, 1e-3))) : 0;
+    const durH = forgeH(r), batches = r.t === 'forge' ? Math.max(1, Math.floor(H / Math.max(durH, 1e-3))) : 0;
     const flow = r.t === 'forge' ? Math.min(Math.max(rate * H, S.forge * r.n), S.forge * r.n * batches) : rate * H;
-    const Q = Math.max(0, Math.floor(Math.min(cap / c.u, flow, patient.how === 'ah' ? 14 : Infinity, npcCap)));
+    const buyCap = maxCrafts(c.parts) * r.n;
+    const free = Math.min(cap / c.u, flow, patient.how === 'ah' ? 14 : patient.how === 'npc' ? NPC_SELL_DAY / patient.gross : Infinity, npcCap);
+    const Q = Math.max(0, Math.floor(Math.min(free, buyCap)));
     if (Q < 1) continue;
     const tIn = c.rate === Infinity ? 0.05 : Q / c.rate;
     const tOut = patient.rate === Infinity ? 0.02 : Q / outRate;
-    const tF = r.t === 'forge' ? Math.ceil(Q / r.n / S.forge) * r.dur / 3600 : 0;
+    const tF = r.t === 'forge' ? Math.ceil(Q / r.n / S.forge) * durH : 0;
     // temps de manipulation : crafts, combinaisons à l'enclume, achats PNJ, mises en vente AH
     const nCr = Math.ceil(Q / r.n);
     const tHand = (r.t === 'craft' ? nCr * 2 : r.t === 'anvil' ? Q * 5 : r.t === 'npc' ? Math.ceil(Q / 64) * 3 : 0) / 3600 + (patient.how === 'ah' ? Q * 15 / 3600 : 0);
@@ -498,8 +551,8 @@ function craftFlips(out) {
     if (ahIn) diff++;
     if (tIn > H * 1.5) diff++;
     if (r.t === 'npc') {
-      if (npcCap < Infinity) R.push(['warn', 'Limite PNJ : ' + nf0.format(npcCap) + ' achats par jour pour cet item (remise à zéro à 1 h du matin, heure de Paris).']);
-      if (r.isl === 'winter') { risk += 25; R.push(['bad', 'PNJ de Jerry\'s Workshop : accessible seulement pendant la saison d\'hiver de SkyBlock.']); }
+      if (npcCap < Infinity) R.push(['warn', 'Limite PNJ : ' + nf0.format(npcCap) + ' achats par jour pour cet item' + (D.spree ? ', x10 grâce à Shopping Spree' : '') + ' (remise à zéro à 1 h du matin, heure de Paris).']);
+if (gate) R.push(['warn', 'PNJ temporaire : ' + (r.npc || 'il') + ' vend cet item seulement ' + gate.when + '. C\'est le cas en ce moment.']);
       if (!coinOnly) R.push(['', 'Payé en items, pas en coins : pas de limite de stock journalière connue.']);
     }
     if (insta && unit > 0) {
@@ -507,7 +560,7 @@ function craftFlips(out) {
       R.push([instaUnit > 0 ? 'gain' : 'warn', instaUnit > 0 ? 'Même en vente instantanée tu gagnes ' + fmt(instaUnit) + ' / item : sortie de secours sûre.' : 'En vente instantanée tu perdrais ' + fmt(-instaUnit) + ' / item : ne vends qu\'en sell offer.']);
       if (instaUnit <= 0) risk += 5;
     }
-    out.push(mk({type: r.t, r, neu: r.o, Q, unit, cost: c.u, c, patient, insta, tIn, tOut, tF, cyc, ph, mg, cap: Q * c.u, risk, R, diff: Math.min(diff, 5), req: r.req, rs, tHand, tCycle, phScore, perSlotDay}));
+    out.push(mk({type: r.t, r, neu: r.o, Q, unit, cost: c.u, c, patient, insta, tIn, tOut, tF, cyc, ph, mg, cap: Q * c.u, risk, R, diff: Math.min(diff, 5), req: r.req, rs, tHand, tCycle, phScore, perSlotDay, capped: free >= buyCap + r.n}));
   }
 }
 
@@ -586,12 +639,13 @@ function explain(f) {
     if (f.type === 'npc') steps.push('Va voir <b>' + esc(r.npc || 'le PNJ') + '</b> et achète ' + nf0.format(f.Q) + ' × ' + esc(f.name) + ' contre : ' + buyLines.join(' ; ') + '.');
     else steps.push('Achète : ' + buyLines.join(' ; ') + '.');
     if (f.type === 'craft') steps.push('Crafte ' + nf0.format(nOut) + ' fois (table de craft ou <b>Quick Craft</b> du menu /craft). Chaque craft donne ' + r.n + ' item(s).');
-    if (f.type === 'forge') steps.push('Lance la <b>Forge</b> (Dwarven Mines) : ' + nOut + ' forge(s) de <b>' + fmtT(r.dur / 3600) + '</b> chacune sur ' + S.forge + ' emplacement(s), soit <b>' + fmtT(f.tF) + '</b> d\'attente au total (moins avec Quick Forge du HotM). Le profit/h compte cette attente.');
+    if (f.type === 'forge') steps.push('Lance la <b>Forge</b> (Dwarven Mines) : ' + nOut + ' forge(s) de <b>' + fmtT(forgeH(r)) + '</b> chacune sur ' + S.forge + ' emplacement(s), soit <b>' + fmtT(f.tF) + '</b> d\'attente au total (moins avec Quick Forge du HotM). Le profit/h compte cette attente.');
     if (f.type === 'anvil') steps.push('À l\'enclume, combine les livres deux par deux : ' + nf0.format(f.Q) + ' combinaison(s). Prévois les niveaux d\'XP nécessaires.');
     const p = f.patient;
     if (p.how === 'offer') steps.push('Vends en <b>sell offer à ' + price(p.infl ? p.b.ask - 0.1 : p.gross) + '</b> (≈ ' + fmtT(f.tOut) + ')' + (p.infl ? '. Le profit est calculé sur la médiane (' + price(p.gross) + ') au cas où le prix retombe' : '') + '.');
     if (p.how === 'ah') steps.push('Liste en <b>BIN à ' + price(p.gross) + '</b> (1 coin sous le plus bas à ' + price(p.ah.p) + '). Frais de mise en vente ' + pct(p.list) + (p.claim ? ', taxe de retrait ' + fmt(p.claim) : '') + '. 14 emplacements d\'enchères max.');
     if (p.how === 'npc') steps.push('Vends au PNJ (' + price(p.gross) + ' l\'unité), aucune attente.');
+    if (f.capped) dos.push('Quantité limitée par le maximum achetable d\'un ingrédient en une fois (' + nf0.format(ORDER_MAX) + ' par buy order, ' + ORDER_MAX_UNSTACK + ' pour les livres et items non empilables, ou le stock à l\'AH). Refais un cycle une fois celui-ci vendu.');
     if (S.buyMode === 'order') dos.push('Place d\'abord l\'ordre de l\'ingrédient le plus lent, puis les autres.');
     if (c.parts.some(x => x.a.manip)) dos.push('Ingrédient manipulé : garde ton buy order bas et patiente, ou attends que le prix revienne. Ne paie pas le prix gonflé.');
     if (p.how === 'ah' && p.ah.n > 5) dos.push('Vérifie le plus bas BIN juste avant de lister : ' + p.ah.n + ' autres vendeurs sont présents.');
@@ -752,10 +806,11 @@ async function refreshBazaar() {
   try { await loadBazaar(); compute(); render(); }
   catch (e) { $('status').textContent = 'Erreur de chargement du bazar : ' + e.message; }
 }
-let timer = null, ahTimer = null, endTimer = null;
+let timer = null, ahTimer = null, endTimer = null, mayorTimer = null;
 function schedule() {
   clearInterval(timer); timer = setInterval(refreshBazaar, S.refresh * 1000);
   clearInterval(ahTimer); if (S.ah) ahTimer = setInterval(() => { if (!document.hidden) loadAH(); }, 5 * 60 * 1000);
+  clearInterval(mayorTimer); mayorTimer = setInterval(async () => { await loadMayor(); compute(); render(); }, 10 * 60 * 1000);
   clearInterval(endTimer); endTimer = setInterval(() => { if (!document.hidden) pollEnded(); }, 60 * 1000);
 }
 (async () => {
