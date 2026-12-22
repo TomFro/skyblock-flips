@@ -28,10 +28,10 @@ function fmt(n) {
 const price = n => nf1.format(n);
 function fmtT(h) {
   if (!isFinite(h)) return 'très long';
-  const m = h * 60;
+  const m = Math.round(h * 3600) / 60;
   if (m < 1) return '< 1 min';
   if (m < 60) return Math.round(m) + ' min';
-  if (h < 48) { const H = Math.floor(h), M = Math.round((h - H) * 60); return H + ' h' + (M ? ' ' + String(M).padStart(2, '0') : ''); }
+  if (h < 48) { const t = Math.round(m), H = Math.floor(t / 60), M = t % 60; return H + ' h' + (M ? ' ' + String(M).padStart(2, '0') : ''); }
   return nf1.format(h / 24) + ' j';
 }
 const pct = x => nf1.format(x * 100) + ' %';
@@ -48,7 +48,8 @@ async function getJSON(url, opt) {
 const D = {bz:null, bzLive:false, bzTime:0, items:{}, rec:null, hist:null, mayor:null, derpy:false,
   ah:null, ahTime:0, ahLoading:false, coll:null, unlocked:null, profileName:''};
 const track = {};           // suivi des undercuts pendant la session : id -> {b,a,ch,t0}
-let FLIPS = [], shown = 40;
+let FLIPS = [], DAY = [], shown = 40;
+const dayCtx = () => ({D, S, T: tax(), neu2bz, bz2neu, npcOf, nameOf, tierOf, histOf, reqState, esc, fmt, nf0, pct, price, fmtT, icon, riskCls, riskTxt});
 
 /* ====================== Identifiants ====================== */
 const bz2neu = id => { const m = id.match(/^ENCHANTMENT_(.+)_(\d+)$/); return m ? m[1] + '-' + m[2] : id.replace(':', '-'); };
@@ -75,6 +76,7 @@ async function loadStatic() {
   ]);
   D.rec = rec; D.hist = hist;
   D.med = await getJSON('data/med7.json').catch(() => null);
+  D.fusions = await getJSON('data/fusions.json').catch(() => []);
   try {
     const it = await getJSON(API + '/resources/skyblock/items');
     for (const x of it.items) D.items[x.id] = x;
@@ -544,6 +546,7 @@ function compute() {
     f.score = sc;
   }
   FLIPS = out.filter(f => isFinite(f.score) && f.score > 0);
+  DAY = PEPITES.compute(dayCtx());
 }
 
 /* ====================== Explications détaillées ====================== */
@@ -621,15 +624,22 @@ function explain(f) {
 }
 
 /* ====================== Affichage ====================== */
-const TABS = [['all', 'Tous'], ['bz', 'Orders bazar'], ['craft', 'Crafts'], ['forge', 'Forge'], ['npc', 'PNJ'], ['anvil', 'Enclume'], ['gem', 'Pépites']];
+const TABS = [['all', 'Tous'], ['day', 'À la journée'], ['bz', 'Orders bazar'], ['craft', 'Crafts'], ['forge', 'Forge'], ['npc', 'PNJ'], ['anvil', 'Enclume'], ['gem', 'Pépites']];
+// flips à la journée : comptés en profit par jour, donc triés à part de ceux à l'heure
+function visibleDay(q) {
+  const k = {pc: f => -f.day, ph: f => -f.day, mg: f => -f.mg, risk: f => f.risk - f.score / 1e12, diff: f => f.diff - f.score / 1e12}[S.sort] || (f => -f.score);
+  return DAY.filter(f => (S.tab === 'day' || f.gem) && (!q || f.name.toLowerCase().includes(q)) && !(S.hideLocked && f.rs === false) && !(S.hideRisky && f.risk >= 50)).sort((a, b) => k(a) - k(b));
+}
 function visible() {
   const q = $('q').value.trim().toLowerCase();
+  if (S.tab === 'day') return visibleDay(q);
   let L = FLIPS.filter(f =>
     (S.tab === 'all' || (S.tab === 'gem' ? f.gem : f.type === S.tab)) &&
     (!q || f.name.toLowerCase().includes(q)) &&
     !(S.hideCrowded && (f.crowded || f.listed)) && !(S.hideLocked && f.rs === false) && !(S.hideRisky && f.risk >= 50));
   const k = {score: f => -f.score, ph: f => -f.ph, pc: f => -f.cyc, mg: f => -f.mg, risk: f => f.risk - f.score / 1e12, diff: f => f.diff - f.score / 1e12}[S.sort];
-  return L.sort((a, b) => k(a) - k(b));
+  L.sort((a, b) => k(a) - k(b));
+  return S.tab === 'gem' ? visibleDay(q).concat(L) : L;
 }
 function riskCls(r) { return r < 25 ? 'risk-l' : r < 50 ? 'risk-m' : 'risk-h'; }
 function riskTxt(r) { return r < 25 ? 'Faible' : r < 50 ? 'Moyen' : 'Élevé'; }
@@ -639,6 +649,7 @@ function icon(f) {
   return '<span class="ico r-' + esc(f.tier) + '"><img loading="lazy" alt="" src="https://sky.coflnet.com/static/icon/' + encodeURIComponent(tag) + '" onerror="this.remove()"></span>';
 }
 function card(f, i) {
+  if (f.type === 'day') return PEPITES.card(f, i, dayCtx());
   const tags = ['<span class="tag blue">' + TYPE[f.type] + '</span>'];
   if (f.gem) tags.push('<span class="tag gold">Pépite</span>');
   if (f.crowded) tags.push('<span class="tag">Très surveillé</span>');
@@ -662,17 +673,18 @@ function render() {
   VIS = visible();
   const counts = {};
   for (const f of FLIPS) { counts[f.type] = (counts[f.type] || 0) + 1; if (f.gem) counts.gem = (counts.gem || 0) + 1; }
-  counts.all = FLIPS.length;
+  counts.all = FLIPS.length; counts.day = DAY.length;
+  counts.gem = (counts.gem || 0) + DAY.filter(f => f.gem).length;
   $('tabs').innerHTML = TABS.map(([k, l]) => '<button type="button" role="tab" data-tab="' + k + '" aria-selected="' + (S.tab === k) + '">' + l + '<em>' + (counts[k] || 0) + '</em></button>').join('');
   $('list').innerHTML = VIS.length ? VIS.slice(0, shown).map(card).join('') : '<p class="empty">' + (D.bz ? 'Aucun flip ne correspond à ces filtres.' : 'Chargement des données…') + '</p>';
-  $('list').querySelectorAll('.flip').forEach(el => { const f = VIS[+el.dataset.i]; el.dataset.key = f.type + f.neu + (f.r ? JSON.stringify(f.r.i) : ''); if (el.dataset.key === openKey) { el.open = true; fill(el); } });
+  $('list').querySelectorAll('.flip').forEach(el => { const f = VIS[+el.dataset.i]; el.dataset.key = f.key || f.type + f.neu + (f.r ? JSON.stringify(f.r.i) : ''); if (el.dataset.key === openKey) { el.open = true; fill(el); } });
   $('more').hidden = VIS.length <= shown;
   for (const b of document.querySelectorAll('#modeSeg button')) b.classList.toggle('on', b.dataset.mode === S.mode);
   // en-tête
   const best = VIS[0];
-  $('lead').innerHTML = best ? 'Meilleur flip maintenant : <b>' + esc(best.name) + '</b>, ' + fmt(best.ph) + ' / h, risque ' + riskTxt(best.risk).toLowerCase() + '.' : 'Analyse en cours…';
-  const gems = FLIPS.filter(f => f.gem).length;
-  const top10 = VIS.slice(0, 10).reduce((s, f) => s + f.ph, 0);
+  $('lead').innerHTML = best ? 'Meilleur flip maintenant : <b>' + esc(best.name) + '</b>, ' + (best.type === 'day' ? fmt(best.day) + ' / jour' : fmt(best.ph) + ' / h') + ', risque ' + riskTxt(best.risk).toLowerCase() + '.' : 'Analyse en cours…';
+  const gems = counts.gem;
+  const top10 = FLIPS.slice().sort((a, b) => b.score - a.score).slice(0, 10).reduce((s, f) => s + f.ph, 0);
   $('kpis').innerHTML = [
     ['Flips rentables', nf0.format(FLIPS.length)],
     ['Pépites peu surveillées', nf0.format(gems)],
@@ -685,7 +697,7 @@ function render() {
     ' · Historique 7 j : ' + (D.med ? nf0.format(Object.keys(D.med.p).length) + ' items (Coflnet)' : D.hist ? nf1.format((D.hist.t[D.hist.t.length - 1] - D.hist.t[0]) / 86400) + ' j de photos' : 'aucun') +
     (D.profileName ? ' · Profil ' + D.profileName : '');
 }
-function fill(el) { const b = el.querySelector('.body'); if (!b.dataset.f) { b.innerHTML = explain(VIS[+el.dataset.i]); b.dataset.f = 1; } }
+function fill(el) { const b = el.querySelector('.body'); if (!b.dataset.f) { const f = VIS[+el.dataset.i]; b.innerHTML = f.type === 'day' ? PEPITES.explain(f, dayCtx()) : explain(f); b.dataset.f = 1; } }
 
 function renderReqs() {
   const q = ($('reqFilter').value || '').toLowerCase();
