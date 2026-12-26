@@ -97,3 +97,5 @@ td.n,th.n{text-align:end;font-variant-numeric:tabular-nums;white-space:nowrap}
 .stale{background:var(--card2);border-bottom:2px solid var(--gold);padding:10px 0}
 .stale[hidden]{display:none}
 .stale .wrap{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.why{margin:10px 0;padding:0;list-style:none}
+.why li{padding:10px 0;border-top:1px solid var(--line);font-size:14px}
