@@ -298,7 +298,10 @@ const tax = () => (0.0125 - 0.00125 * S.flipper) * (D.taxMult || 1);
 // Quantité max d'un seul buy order : 71 680, ou 256 pour un item qui ne s'empile pas (livres enchantés)
 const ORDER_MAX = 71680, ORDER_MAX_UNSTACK = 256, NPC_SELL_DAY = 500e6;
 const orderMax = id => id.startsWith('ENCHANTMENT_') || (D.items[id] || {}).unstackable ? ORDER_MAX_UNSTACK : ORDER_MAX;
-const horizon = () => S.mode === 'nuit' ? 10 : 1;
+// durée max d'un cycle complet (achat, fabrication et vente) selon le rythme choisi, en heures
+const HORIZON = {actif: 1, nuit: 10, long: 48}, HORIZON_TXT = {actif: 'actif (1 h)', nuit: 'nuit (10 h)', long: 'long (1 à 2 jours)'};
+if (!HORIZON[S.mode]) S.mode = 'actif';
+const horizon = () => HORIZON[S.mode];
 function book(id) {
   const p = D.bz[id]; if (!p) return null;
   const q = p.quick_status, ss = p.sell_summary, bs = p.buy_summary;
@@ -330,10 +333,17 @@ const share = comp => clamp(1 / (1 + 0.5 * comp), 0.04, 1);
    Un délai est une liste de contraintes [attente fixe en h, débit en items/h] ; remplir Q items prend le max de attente + Q / débit.
    - ta part du flux quand n ordres se relaient en tête ;
    - la file : la moitié des quantités concurrentes passe avant toi si tu te replaces (actif), toutes si tu dors (nuit). */
-const queueH = (flow, vol) => vol > 0 ? vol * (S.mode === 'nuit' ? 1 : 0.5) / flow : 0;
+const queueH = (flow, vol) => vol > 0 ? vol * (S.mode === 'actif' ? 0.5 : 1) / flow : 0;
 const fillPlan = (flow, comp, vol) => [[0, flow * share(comp)], [queueH(flow, vol), flow]];
 const fillT = (plan, q) => plan.reduce((t, [w, r]) => Math.max(t, w + q / r), 0);
 const fillQ = (plan, h) => plan.reduce((q, [w, r]) => Math.min(q, (h - w) * r), Infinity);
+// plus grande quantité, jusqu'à hi, dont le cycle complet tient en h heures (cycle : croissant avec la quantité)
+function maxQ(cycle, hi, h) {
+  let lo = 0; hi = Math.floor(hi);
+  if (hi >= 1 && cycle(hi) <= h) return hi;
+  while (hi - lo > 1) { const m = Math.floor((lo + hi) / 2); if (cycle(m) <= h) lo = m; else hi = m; }
+  return lo;
+}
 const planWait = plan => plan.reduce((t, [w]) => Math.max(t, w), 0);
 const volAbove = (b, p) => b.ss.filter(o => o.pricePerUnit >= p).reduce((s, o) => s + o.amount, 0);
 
@@ -385,8 +395,8 @@ function bazaarFlips(out) {
     if (b.sellH <= 0 || b.buyH <= 0) continue;
     const pB = manipB ? fillPlan(b.sellH * 0.15, 0, volAbove(b, buyP)) : fillPlan(b.sellH, b.compB, b.volB);
     const pS = fillPlan(b.buyH * (inflS ? 0.5 : 1), b.compS, b.volS);
-    // quantité qui se remplit et se revend vraiment dans l'horizon ; rien si la file devant toi le dépasse déjà
-    const Q = Math.floor(Math.min(orderMax(id), cap / buyP, fillQ(pB, H), fillQ(pS, H)));
+    // quantité dont l'achat puis la vente tiennent ensemble dans l'horizon ; rien si la file devant toi le dépasse déjà
+    const Q = maxQ(q => fillT(pB, q) + fillT(pS, q), Math.min(orderMax(id), cap / buyP, fillQ(pB, H), fillQ(pS, H)), H);
     if (Q < 1) continue;
     const tB = fillT(pB, Q), tS = fillT(pS, Q);
     const cyc = Q * unit, ph = cyc / Math.max(tB, tS, 1 / 6);
@@ -526,20 +536,23 @@ function craftFlips(out) {
     const insta = opts.find(o => o.how === 'insta');
     const coinOnly = r.t === 'npc' && Object.keys(r.i).length === 1 && r.i.SKYBLOCK_COIN != null;
     const npcCap = coinOnly && neu2bz[r.o] ? 640 * (D.spree ? 10 : 1) : Infinity;
-    // une forge se lance au moins une fois même si elle dure plus que l'horizon
-    const durH = forgeH(r), batches = r.t === 'forge' ? Math.max(1, Math.floor(H / Math.max(durH, 1e-3))) : 0;
+    // une forge plus longue que l'horizon n'a pas sa place dans ce rythme
+    const durH = forgeH(r), batches = r.t === 'forge' ? Math.floor(H / Math.max(durH, 1e-3)) : 0;
     const flow = Math.min(fillQ(c.plan, H), fillQ(patient.plan, H), r.t === 'forge' ? S.forge * r.n * batches : Infinity);
     const buyCap = maxCrafts(c.parts) * r.n;
     const free = Math.min(cap / c.u, flow, patient.how === 'ah' ? 14 : patient.how === 'npc' ? NPC_SELL_DAY / patient.gross : Infinity, npcCap);
-    const Q = Math.max(0, Math.floor(Math.min(free, buyCap)));
-    if (Q < 1) continue;
-    const tIn = c.plan.length ? fillT(c.plan, Q) : 0.05;
-    const tOut = patient.plan.length ? fillT(patient.plan, Q) : 0.02;
-    const tF = r.t === 'forge' ? Math.ceil(Q / r.n / S.forge) * durH : 0;
     // temps de manipulation : crafts, combinaisons à l'enclume, achats PNJ, mises en vente AH
-    const nCr = Math.ceil(Q / r.n);
-    const tHand = (r.t === 'craft' ? nCr * 2 : r.t === 'anvil' ? Q * 5 : r.t === 'npc' ? Math.ceil(Q / 64) * 3 : 0) / 3600 + (patient.how === 'ah' ? Q * 15 / 3600 : 0);
-    const tCycle = tIn + tF + tHand + tOut;
+    const times = q => {
+      const nCr = Math.ceil(q / r.n);
+      const tIn = c.plan.length ? fillT(c.plan, q) : 0.05, tOut = patient.plan.length ? fillT(patient.plan, q) : 0.02;
+      const tF = r.t === 'forge' ? Math.ceil(q / r.n / S.forge) * durH : 0;
+      const tHand = (r.t === 'craft' ? nCr * 2 : r.t === 'anvil' ? q * 5 : r.t === 'npc' ? Math.ceil(q / 64) * 3 : 0) / 3600 + (patient.how === 'ah' ? q * 15 / 3600 : 0);
+      return {tIn, tF, tHand, tOut, tCycle: tIn + tF + tHand + tOut};
+    };
+    // achat, fabrication et vente tiennent ensemble dans l'horizon
+    const Q = maxQ(q => times(q).tCycle, Math.min(free, buyCap), H);
+    if (Q < 1) continue;
+    const {tIn, tF, tHand, tOut, tCycle} = times(Q);
     const cyc = Q * unit;
     // forge : achat, attente et vente s'enchaînent ; sinon on revend au fil de l'eau pendant que les achats rentrent
     const ph = cyc / Math.max(r.t === 'forge' ? tCycle : Math.max(tIn, tOut) + tHand, 1 / 6);
@@ -633,7 +646,13 @@ function compute() {
     f.score = sc;
   }
   FLIPS = out.filter(f => isFinite(f.score) && f.score > 0);
-  DAY = PEPITES.compute(dayCtx());
+  // rythme long : flips à la journée, plus les forges trop longues pour une nuit qu'ils ne couvrent pas
+  DAY = S.mode === 'long' ? PEPITES.compute(dayCtx()) : [];
+  if (S.mode === 'long') {
+    const seen = new Set(DAY.filter(f => f.fam === 'forge').map(f => f.neu));
+    FLIPS = FLIPS.filter(f => f.type === 'forge' && f.tCycle > HORIZON.nuit && !seen.has(f.neu));
+    for (const f of FLIPS) f.gem = false;
+  }
 }
 
 /* ====================== Explications détaillées ====================== */
@@ -647,7 +666,7 @@ function explain(f) {
     steps.push('Remplissage estimé : <b>' + fmtT(f.tB) + '</b>. Le flux de ventes instantanées est de ' + fmt(b.sellH) + ' / h et ' + b.compB + ' ordre(s) se battent déjà autour de ce prix, pour ' + nf0.format(b.volB) + ' items. Si l\'order n\'a pas bougé au bout de ce délai, annule-le et passe à un autre flip.');
     steps.push('Dès que des items arrivent, mets-les en <b>sell offer à ' + price(f.inflS ? b.ask - 0.1 : f.sellP) + '</b> (0,1 sous le meilleur à ' + price(b.ask) + '), sans attendre que tout l\'order soit rempli. Vente estimée : <b>' + fmtT(f.tS) + '</b>.' + (f.inflS ? ' Le profit affiché suppose que le prix retombe à sa médiane (' + price(f.sellP) + ').' : ''));
     steps.push('Quand tu es undercut, replace-toi tant que tu restes dans la zone rentable : buy order jusqu\'à <b>' + price(beB) + '</b> max, sell offer jusqu\'à <b>' + price(beS) + '</b> min.');
-    dos.push('Vérifie l\'order toutes les ' + (b.uc != null && b.uc > 1 ? '2 à 3 minutes, la concurrence est active' : (S.mode === 'nuit' ? 'heures : ce flip tient bien sur la durée' : '10 à 15 minutes')) + '.');
+    dos.push('Vérifie l\'order toutes les ' + (b.uc != null && b.uc > 1 ? '2 à 3 minutes, la concurrence est active' : (S.mode !== 'actif' ? 'heures : ce flip tient bien sur la durée' : '10 à 15 minutes')) + '.');
     if (f.Q >= 20000) dos.push('Coupe en 2 ou 3 orders : si le prix bouge tu n\'as pas tout bloqué au même prix.');
     if (b.h) dos.push('Repère (' + b.h.src + ') : médiane 7 j ' + price(b.h.mb) + ' en buy order, ' + price(b.h.ma) + ' en sell offer. Si le prix s\'en éloigne fortement pendant ton flip, coupe.');
     donts.push('N\'achète pas en instantané (' + price(b.ask) + ') et ne vends pas en instantané (' + price(b.bid) + ') : tout l\'écart part.');
@@ -697,7 +716,7 @@ function explain(f) {
     if (p.how === 'ah') rows.push(['BIN en vente', nf0.format(p.ah.n)], ['2e plus bas BIN', isFinite(p.ah.p2) ? price(p.ah.p2) : '–'], ['Ventes AH observées', p.sales ? p.sales.n + ' en ' + fmtT(p.sales.obsH) : 'mesure en cours']);
     if (p.b) rows.push(['Achats instantanés / sem. (produit)', fmt(p.b.buyH * 168)]);
   }
-  const why = [['', 'Profit estimé : ' + fmt(f.ph) + ' / h sur l\'horizon ' + (S.mode === 'nuit' ? 'nuit (10 h)' : 'actif (1 h)') + '.']].concat(f.R);
+  const why = [['', 'Profit estimé : ' + fmt(f.ph) + ' / h sur l\'horizon ' + HORIZON_TXT[S.mode] + '.']].concat(f.R);
   if (f.listed) why.push(['warn', 'Listé en haut des sites de flips (classement par profit unitaire ou profit x volume) : beaucoup de joueurs le voient (score -25 %).']);
   if (f.crowded) why.push(['warn', 'Très surveillé : beaucoup d\'ordres au même prix, c\'est le genre de flip listé partout (score -20 %).']);
   if (f.gem) why.push(['gain', 'Pépite : peu d\'ordres concurrents à l\'achat et à la vente, file d\'attente courte, marge correcte (score +15 %).']);
@@ -712,22 +731,24 @@ function explain(f) {
 }
 
 /* ====================== Affichage ====================== */
-const TABS = [['all', 'Tous'], ['day', 'À la journée'], ['bz', 'Orders bazar'], ['craft', 'Crafts'], ['forge', 'Forge'], ['npc', 'PNJ'], ['anvil', 'Enclume'], ['gem', 'Pépites']];
+const TABS = [['all', 'Tous'], ['bz', 'Orders bazar'], ['craft', 'Crafts'], ['forge', 'Forge'], ['npc', 'PNJ'], ['anvil', 'Enclume'], ['gem', 'Pépites']];
+const TABS_LONG = [['all', 'Tous'], ['fusion', 'Fusions'], ['livres', 'Livres'], ['forge', 'Forge'], ['craft', 'Crafts'], ['order', 'Orders calmes'], ['npc', 'PNJ'], ['gem', 'Pépites']];
+const tabs = () => S.mode === 'long' ? TABS_LONG : TABS;
 // flips à la journée : comptés en profit par jour, donc triés à part de ceux à l'heure
 function visibleDay(q) {
   const k = {pc: f => -f.day, ph: f => -f.day, mg: f => -f.mg, risk: f => f.risk - f.score / 1e12, diff: f => f.diff - f.score / 1e12}[S.sort] || (f => -f.score);
-  return DAY.filter(f => (S.tab === 'day' || f.gem) && (!q || f.name.toLowerCase().includes(q)) && !(S.hideLocked && f.rs === false) && !(S.hideRisky && f.risk >= 50)).sort((a, b) => k(a) - k(b));
+  return DAY.filter(f => (S.tab === 'all' || (S.tab === 'gem' ? f.gem : f.fam === S.tab)) && (!q || f.name.toLowerCase().includes(q)) && !(S.hideLocked && f.rs === false) && !(S.hideRisky && f.risk >= 50)).sort((a, b) => k(a) - k(b));
 }
 function visible() {
   const q = $('q').value.trim().toLowerCase();
-  if (S.tab === 'day') return visibleDay(q);
+  if (!tabs().some(t => t[0] === S.tab)) S.tab = 'all';
   let L = FLIPS.filter(f =>
     (S.tab === 'all' || (S.tab === 'gem' ? f.gem : f.type === S.tab)) &&
     (!q || f.name.toLowerCase().includes(q)) &&
     !(S.hideCrowded && (f.crowded || f.listed)) && !(S.hideLocked && f.rs === false) && !(S.hideRisky && f.risk >= 50));
   const k = {score: f => -f.score, ph: f => -f.ph, pc: f => -f.cyc, mg: f => -f.mg, risk: f => f.risk - f.score / 1e12, diff: f => f.diff - f.score / 1e12}[S.sort];
   L.sort((a, b) => k(a) - k(b));
-  return S.tab === 'gem' ? visibleDay(q).concat(L) : L;
+  return visibleDay(q).concat(L);
 }
 function riskCls(r) { return r < 25 ? 'risk-l' : r < 50 ? 'risk-m' : 'risk-h'; }
 function riskTxt(r) { return r < 25 ? 'Faible' : r < 50 ? 'Moyen' : 'Élevé'; }
@@ -761,9 +782,9 @@ function render() {
   VIS = visible();
   const counts = {};
   for (const f of FLIPS) { counts[f.type] = (counts[f.type] || 0) + 1; if (f.gem) counts.gem = (counts.gem || 0) + 1; }
-  counts.all = FLIPS.length; counts.day = DAY.length;
-  counts.gem = (counts.gem || 0) + DAY.filter(f => f.gem).length;
-  $('tabs').innerHTML = TABS.map(([k, l]) => '<button type="button" role="tab" data-tab="' + k + '" aria-selected="' + (S.tab === k) + '">' + l + '<em>' + (counts[k] || 0) + '</em></button>').join('');
+  for (const f of DAY) { counts[f.fam] = (counts[f.fam] || 0) + 1; if (f.gem) counts.gem = (counts.gem || 0) + 1; }
+  counts.all = FLIPS.length + DAY.length;
+  $('tabs').innerHTML = tabs().map(([k, l]) => '<button type="button" role="tab" data-tab="' + k + '" aria-selected="' + (S.tab === k) + '">' + l + '<em>' + (counts[k] || 0) + '</em></button>').join('');
   $('list').innerHTML = VIS.length ? VIS.slice(0, shown).map(card).join('') : '<p class="empty">' + (D.bz ? 'Aucun flip ne correspond à ces filtres.' : 'Chargement des données…') + '</p>';
   $('list').querySelectorAll('.flip').forEach(el => { const f = VIS[+el.dataset.i]; el.dataset.key = f.key || f.type + f.neu + (f.r ? JSON.stringify(f.r.i) : ''); if (el.dataset.key === openKey) { el.open = true; fill(el); } });
   $('more').hidden = VIS.length <= shown;
@@ -771,12 +792,12 @@ function render() {
   // en-tête
   const best = VIS[0];
   $('lead').innerHTML = best ? 'Meilleur flip maintenant : <b>' + esc(best.name) + '</b>, ' + (best.type === 'day' ? fmt(best.day) + ' / jour' : fmt(best.ph) + ' / h') + ', risque ' + riskTxt(best.risk).toLowerCase() + '.' : 'Analyse en cours…';
-  const gems = counts.gem;
+  const gems = counts.gem || 0;
   const top10 = FLIPS.slice().sort((a, b) => b.score - a.score).slice(0, 10).reduce((s, f) => s + f.ph, 0);
   $('kpis').innerHTML = [
-    ['Flips rentables', nf0.format(FLIPS.length)],
+    ['Flips rentables', nf0.format(counts.all)],
     ['Pépites peu surveillées', nf0.format(gems)],
-    ['Profit / h cumulé top 10', fmt(top10)],
+    S.mode === 'long' ? ['Meilleur profit / jour', fmt(DAY.reduce((m, f) => Math.max(m, f.day), 0))] : ['Profit / h cumulé top 10', fmt(top10)],
     ['Maire', esc(D.mayorName || '…') + (D.derpy ? ' : taxe AH x4' : '') + (D.taxMult > 1 ? ' : taxe bazar x2' : '') + (D.spree ? ' : limite PNJ x10' : '')]
   ].map(k => '<div class="kpi"><span>' + k[0] + '</span><strong>' + k[1] + '</strong></div>').join('');
   const age = D.bzTime ? Math.round((Date.now() - D.bzTime) / 1000) : 0;

@@ -6,5 +6,5 @@ Page web qui analyse en direct le bazar et l'Hôtel des ventes d'Hypixel Skybloc
 - `data/recipes.json` : recettes tirées de NotEnoughUpdates-REPO (mis à jour chaque semaine par `.github/workflows/recipes.yml`).
 - `data/history.json`, `data/snap/` : photo du bazar toutes les 2 h et historique 7 jours (`.github/workflows/snapshot.yml`), pour détecter les manipulations et servir de secours.
 
-## Flips à la journée
-`pepites.js` calcule l'onglet « À la journée » (fusions de shards, livres combinés, forge, crafts, orders calmes, vente au PNJ) à partir de `data/history.json`. Les paires de fusion sont dans `data/fusions.json`, établies depuis les listes d'attributs du wiki SkyBlock ; à refaire si Hypixel change les recettes.
+## Mode Long (1 à 2 jours)
+`pepites.js` calcule les flips du mode « Long » (fusions de shards, livres combinés, forge, crafts, orders calmes, vente au PNJ) à partir de `data/history.json`. Les paires de fusion sont dans `data/fusions.json`, établies depuis les listes d'attributs du wiki SkyBlock ; à refaire si Hypixel change les recettes.
