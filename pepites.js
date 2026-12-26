@@ -90,6 +90,7 @@ function compute(C) {
     f.tIn = Math.max(f.tIn, ...f.parts.map(p => 24 * (p.m.aheadB + f.Q * p.q / p.m.inDay)));
     if (f.fam !== 'npc') f.tOut = Math.max(f.tOut, 24 * (f.o.aheadS + f.Q * f.n / f.o.outDay));
     if (cycleH(f) > 48) return;
+    if (f.perCraft) f.trips = f.Q * f.perCraft;
     f.unsure = UNSURE.has(f.r && f.r.o);
     let risk = 10 + (1 - f.ok) * 100 + (f.okI >= 0.9 ? 0 : f.okI >= 0.5 ? 10 : 20) + (f.exitNow > 0 ? 0 : 5) + (f.wait > 0.4 ? 8 : 0) + (f.waitS > 0.6 ? 8 : 0) + (f.comp > 8 ? 6 : 0) + (f.unsure ? 20 : 0) + (f.mg < 0.07 && f.fam !== 'npc' ? 8 : 0);
     const h = C.histOf(f.o.id);
@@ -97,7 +98,7 @@ function compute(C) {
     f.risk = Math.round(Math.min(100, risk));
     f.diff = {npc: 1, order: 1, craft: 2, forge: 2, livres: 2, troc: 2, fusion: 3}[f.fam] + (f.parts.length > 2 ? 1 : 0) + (f.hand > 0.4 ? 1 : 0);
     // pépite : tient sur 7 jours, files courtes, et une sortie de secours ou un carnet calme
-    f.gem = !f.unsure && !f.listed && f.rs !== false && f.ok >= 0.95 && f.risk <= 25 && f.comp <= 12 && f.wait <= 0.5 && f.waitS <= 1 && !f.fall && f.day >= 3e6 &&
+    f.gem = !f.unsure && !f.listed && f.rs !== false && f.ok >= 0.95 && f.risk <= 25 && f.comp <= 12 && f.wait <= 0.5 && f.waitS <= 1 && !f.fall && f.day >= 3e6 && !(f.trips > C.GEM_TRIPS) &&
       (f.fam === 'order' ? f.flat >= 0.6 && f.fwd >= 0.95 && f.comp <= 5 : f.fam === 'npc' ? f.comp <= 8 : (f.fam !== 'fusion' || FUSED.has(f.o.id)) && f.okI >= 0.8 && f.late >= 0.9 && f.exitNow > 0 && f.mg >= 0.1);
     f.score = f.day * Math.pow(1 - f.risk / 100, 1.4) * (1 - (f.diff - 1) * 0.08) * (f.gem ? 1.15 : 1) * (f.rs === false ? 0.3 : 1);
     f.key = f.fam + (f.r ? JSON.stringify(f.r.i) : '') + f.o.id;
@@ -106,6 +107,8 @@ function compute(C) {
     out.push(f);
   }
 
+  // inventaires pleins par craft : ingrédients, puis produit s'il ne s'empile pas
+  const tripsOf = r => (Object.entries(r.i).reduce((s, [i, q]) => s + (i === 'SKYBLOCK_COIN' ? 0 : q / C.stackOf(neu2bz[i] || i)), 0) + (C.stackOf(neu2bz[r.o] || r.o) === 1 ? r.n : 0)) / C.SLOTS;
   // 1. Fusions de shards : 2 shards par fusion spéciale. Une seule paire gardée par résultat.
   for (const r of D.fusions || []) recipe('fusion', r, {sec: 20, max: 100, req: 'Foraging XII (Galatea)'});
   // 2. Livres : 2^(5-a) livres de niveau a pour un niveau V
@@ -118,7 +121,7 @@ function compute(C) {
       if (h > 40) continue;
       const runs = h <= 2 ? 4 : h <= 6 ? 3 : h <= 24 ? Math.floor(24 / h) : 24 / h;
       recipe('forge', r, {sec: 30, max: Math.max(1, S.forge * runs), add: {durH: h, runs}});
-    } else if (r.t === 'craft') recipe('craft', r, {sec: 2 + 15 * Object.values(r.i).reduce((s, q) => s + q, 0) / 2240});
+    } else if (r.t === 'craft') recipe('craft', r, {sec: 2 + C.TRIP * tripsOf(r), add: {perCraft: tripsOf(r)}});
     else if (r.o === 'WOOD_SINGULARITY') recipe('troc', r, {sec: 150, add: {npc: r.npc}});
   }
   // 4. Orders calmes et ventes au PNJ
@@ -127,11 +130,11 @@ function compute(C) {
     const rows = m.h.filter(x => x && x[0] && x[1]); if (rows.length < 18) continue;
     const bids = rows.map(x => x[0]), mb = med(bids), neu = bz2neu(id), npc = npcOf(neu);
     if (npc && m.inDay * 7 >= 1500) {
-      const buy = Math.max(m.bid, mb) + 0.1, unit = npc - buy, bulk = /^FLAWLESS_.*_GEM$/.test(id) ? 36 : 2304;
+      const buy = Math.max(m.bid, mb) + 0.1, unit = npc - buy, bulk = 36 * C.stackOf(id);
       const Q = Math.floor(Math.min(m.getIn, capMax / buy, NPC_DAY / npc, orderCap(id), MAX_HAND_H * 60 * bulk));
       if (unit >= buy * 0.03 && unit * bulk >= 2e5 && Q >= 1) {
         const ok = part(bids, x => npc > x * 1.02);
-        if (ok >= 0.9) push({fam: 'npc', neu, Q, n: 1, cost: buy, unit, mg: unit / buy, ok, okI: 1, okN: bids.length, exit: unit, exitNow: unit, parts: [{m, q: 1, neu}], coins: 0, o: m, sell: npc, npcShare: Q * npc / NPC_DAY, hand: Math.ceil(Q / bulk) / 60, tIn: 24 * Q / m.getIn, tOut: 0, rs: true});
+        if (ok >= 0.9) push({fam: 'npc', neu, Q, n: 1, cost: buy, unit, mg: unit / buy, ok, okI: 1, okN: bids.length, exit: unit, exitNow: unit, parts: [{m, q: 1, neu}], coins: 0, o: m, sell: npc, npcShare: Q * npc / NPC_DAY, trips: Q / bulk, hand: Math.ceil(Q / bulk) / 60, tIn: 24 * Q / m.getIn, tOut: 0, rs: true});
       }
     }
     if (mb < 1e5) continue;
@@ -201,6 +204,7 @@ function explain(f, C) {
   if (f.fam === 'livres') { st.push('À l\'enclume, combine les livres deux par deux jusqu\'au niveau V : ' + (2 ** (5 - f.from) - 1) + ' combinaisons par livre final, sans coût en coins ni en niveaux.'); no.push('N\'essaie pas d\'aller au niveau VI : ces livres ne se combinent pas au-delà de V.'); }
   if (f.fam === 'forge') { st.push('Lance ' + C.S.forge + ' forge(s) de <b>' + fmtT(f.durH) + '</b>, ' + (f.runs < 1 ? 'soit moins d\'une fournée par jour' : f.runs > 1 ? f.runs + ' fois dans la journée' : 'une fois par jour, idéalement la nuit') + '.'); dos.push('Les flips de forge se partagent tes emplacements : prends les meilleurs, ne les additionne pas. Règle ton nombre d\'emplacements dans Réglages.'); }
   if (f.fam === 'craft' || f.fam === 'troc') st.push(f.npc ? 'Va voir <b>' + esc(f.npc) + '</b> et échange tout contre ' + N + ' × ' + esc(f.name) + '.' : 'Crafte ' + N + ' fois (' + f.n + ' item(s) par craft).');
+  if (f.trips > 1) st.push('Tout ne tient pas dans ton inventaire : compte environ <b>' + nf0.format(Math.ceil(f.trips)) + ' inventaires pleins</b>, soit ' + fmtT(f.hand) + ' de manipulations.');
   if (f.fam === 'npc') {
     st.push('Vends à n\'importe quel PNJ marchand : <b>' + price(f.sell) + '</b> pièce, tout de suite et sans taxe.');
     dos.push('Limite de 500 M de ventes PNJ par jour, tous items confondus : ce flip en prend ' + pct(f.npcShare) + '.');
