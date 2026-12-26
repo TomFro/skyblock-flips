@@ -8,3 +8,6 @@ Page web qui analyse en direct le bazar et l'Hôtel des ventes d'Hypixel Skybloc
 
 ## Mode Long (1 à 2 jours)
 `pepites.js` calcule les flips du mode « Long » (fusions de shards, livres combinés, forge, crafts, orders calmes, vente au PNJ) à partir de `data/history.json`. Les paires de fusion sont dans `data/fusions.json`, établies depuis les listes d'attributs du wiki SkyBlock ; à refaire si Hypixel change les recettes.
+
+## Ventes de l'Hôtel des ventes
+`scripts/ah_sales.py` (workflow `ah.yml`, toutes les 3 h) observe les ventes terminées pendant 20 minutes et écrit `data/ah.json`. La page s'en sert pour le prix et la vitesse de vente des crafts vendus à l'AH.
