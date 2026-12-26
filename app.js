@@ -78,6 +78,7 @@ async function loadStatic() {
   ]);
   D.rec = rec; D.hist = hist;
   D.med = await getJSON('data/med7.json').catch(() => null);
+  D.ahSales = await getJSON('data/ah.json').catch(() => null);
   D.fusions = await getJSON('data/fusions.json').catch(() => []);
   try {
     const it = await getJSON(API + '/resources/skyblock/items');
@@ -238,6 +239,7 @@ async function loadAH() {
   compute(); render();
 }
 
+/* --- Ventes AH mesurées par le site (data/ah.json : {m: minutes observées, s: {nom: [ventes, prix médian]}}), complétées par celles vues ici --- */
 /* --- Ventes AH observées (auctions_ended, 60 dernières secondes) --- */
 let SALES = lsGet('sbf.ahsales', {o: 0, last: 0, s: {}});
 async function pollEnded() {
@@ -274,10 +276,12 @@ async function nbtName(b64) {
   return null;
 }
 function ahSalesPerHour(name) {
-  const obsH = SALES.o / 36e5;
+  const site = D.ahSales || {m: 0, s: {}}, [sn, smed] = site.s[name] || [0, 0];
+  const obsH = SALES.o / 36e5 + site.m / 60;
   if (obsH < 0.25) return null;
-  const n = (SALES.s[name] || []).filter(x => x[0] > Date.now() - SALES.o).length;
-  return {rate: n / obsH, n, obsH, med: median((SALES.s[name] || []).map(x => x[1]))};
+  const mine = SALES.s[name] || [], n = mine.filter(x => x[0] > Date.now() - SALES.o).length + sn;
+  // prix médian de la source qui a vu le plus de ventes
+  return {rate: n / obsH, n, obsH, med: sn >= mine.length ? smed : median(mine.map(x => x[1]))};
 }
 
 /* --- Profil --- */
@@ -356,7 +360,8 @@ const stackOf = id => {
   return /^(ENDER_PEARL|EGG|SNOW_BALL)$/.test(it.material || '') || /(^|_)ENDER_PEARL$|^(SUPER_|ENCHANTED_)?EGG$|^SNOW_BALL$/.test(id) ? 16 : 64;
 };
 // un cycle doit rapporter assez pour valoir les clics, selon le capital réglé ; seuil plus haut pour une pépite
-const minCyc = () => Math.min(S.capital * 0.001, 3e5), gemCyc = () => clamp(S.capital * 0.005, 2.5e5, 1e6);
+const minCyc = () => Math.min(S.capital * 0.001, 3e5), gemCyc = () => S.mode === 'nuit' ? clamp(S.capital * 0.01, 5e5, 3e6) : clamp(S.capital * 0.005, 2.5e5, 1e6);
+const GEM_COMP = 8; // ordres concurrents au plus pour une pépite, à l'achat comme à la vente (voir mk)
 const GEM_TRIPS = 15; // une pépite ne demande pas plus d'inventaires pleins que ça
 const MAX_HAND = {actif: 0.5, nuit: 1, long: 1}; // heures de clics au plus par cycle
 const MIN_PH = 50e3, MAX_RISK = 70; // en dessous de ce profit/h ou au-dessus de ce risque, le flip n'est pas affiché
@@ -577,6 +582,7 @@ function rawParts(parts, k, buy = [], crafts = []) {
   return {buy, crafts};
 }
 
+const AH_SHARE = 0.3; // part des ventes AH que tu peux espérer face aux autres vendeurs (hypothèse)
 /* --- Valeur de vente d'un produit --- */
 function saleOptions(neu) {
   const T = tax(), opts = [];
@@ -598,12 +604,13 @@ function saleOptions(neu) {
   }
   const name = nameOf(neu), ah = D.ah && D.ah[name];
   if (ah && isFinite(ah.p)) {
-    const p = ah.p - 1, list = p >= 1e8 ? 0.025 : p >= 1e7 ? 0.02 : 0.01;
+    const sales = ahSalesPerHour(name);
+    // au plus le prix médian des ventes réelles : un BIN affiché plus cher ne part pas forcément
+    const p = sales && sales.n >= 3 && sales.med ? Math.min(ah.p - 1, sales.med) : ah.p - 1, list = p >= 1e8 ? 0.025 : p >= 1e7 ? 0.02 : 0.01;
     const derpy = S.derpy === 'on' || (S.derpy === 'auto' && D.derpy);
     const claimRate = p > 1e6 ? 0.01 * (derpy ? 4 : 1) : 0;
     const claim = Math.min(p * claimRate, Math.max(0, p - 1e6));
-    const sales = ahSalesPerHour(name);
-    opts.push({how: 'ah', gross: p, net: p - p * list - claim, list, claim, derpy, plan: [[0, sales ? Math.max(sales.rate, 0.05) : 0.5]], ah, sales, name});
+    opts.push({how: 'ah', gross: p, net: p - p * list - claim, list, claim, derpy, plan: [[0, (sales ? Math.max(sales.rate, 0.05) : 0.5) * AH_SHARE]], ah, sales, name});
   }
   const npc = npcOf(neu);
   if (npc) opts.push({how: 'npc', gross: npc, net: npc, plan: []});
@@ -622,6 +629,9 @@ function craftFlips(out) {
     const lvl = +m[2], name = m[1], max = name.startsWith('ULTIMATE_') ? 5 : D.rec.anvil[name];
     if (max && lvl < max && neu2bz[name + '-' + (lvl + 1)]) recs.push({t: 'anvil', o: name + '-' + (lvl + 1), n: 1, i: {[neu]: 2}});
   }
+  // plusieurs niveaux d'un coup (16 livres I pour un livre V) et fusions de shards : mêmes listes que le rythme long
+  for (const b of PEPITES.BOOKS) for (let a = 1; a < 4; a++) recs.push({t: 'anvil', o: b + '-5', n: 1, i: {[b + '-' + a]: 2 ** (5 - a)}});
+  for (const r of D.fusions || []) recs.push({...r, req: 'Foraging XII'});
   for (const r of recs) {
     if (r.t === 'npc' && !Object.keys(r.i).includes('SKYBLOCK_COIN') && !Object.keys(r.i).every(i => neu2bz[i])) continue;
     if (r.t === 'npc' && (r.isl === 'rift' || /BINGO/.test(r.npcid || ''))) continue;
@@ -656,7 +666,7 @@ function craftFlips(out) {
       const tF = r.t === 'forge' ? Math.ceil(q / r.n / S.forge) * durH : 0;
       // l'inventaire limite chaque voyage : achats à récupérer, puis produit à vendre s'il ne s'empile pas
       const trips = (nCr * slotsIn + (stackOut === 1 ? q : 0)) / SLOTS;
-      const tHand = (trips * TRIP + (r.t === 'craft' ? nCr * 2 : r.t === 'anvil' ? q * 5 : r.t === 'npc' ? Math.ceil(q / 64) * 3 : 0)) / 3600 + (patient.how === 'ah' ? q * 15 / 3600 : 0);
+      const tHand = (trips * TRIP + (r.t === 'craft' ? nCr * 2 : r.t === 'anvil' ? q * 5 * (Object.values(r.i)[0] - 1) : r.t === 'fusion' ? nCr * 20 : r.t === 'npc' ? Math.ceil(q / 64) * 3 : 0)) / 3600 + (patient.how === 'ah' ? q * 15 / 3600 : 0);
       return {tIn, tF, tHand, tOut, trips, tCycle: tIn + tF + tHand + tOut};
     };
     // achat, fabrication et vente tiennent ensemble dans l'horizon
@@ -727,9 +737,12 @@ function mk(f) {
   f.risk = clamp(Math.round(f.risk), 0, 100);
   const compB = f.b ? f.b.compB : f.patient && f.patient.b ? f.patient.b.compS : 0;
   const compS = f.b ? f.b.compS : 0;
-  f.crowded = (compB + compS) >= 8 && (f.b ? f.b.buyH * 168 > 2e5 : true) || f.compIn >= 12;
-  // pépite : peu d'ordres en face, à l'achat comme à la vente, et une file qui laisse vraiment ton order passer
-  f.gem = !f.crowded && (compB + compS) <= 3 && !(f.compIn > 5) && f.wait <= horizon() * 0.25 && f.mg >= 0.04 && f.risk < 35 && f.ph >= 2e5 && f.cyc >= gemCyc() && !(f.trips > GEM_TRIPS);
+  f.crowded = (compB + compS) > GEM_COMP && (f.b ? f.b.buyH * 168 > 2e5 : true) || f.compIn >= 12;
+  /* Pépite : gain qui vaut le coup, file courte et concurrence supportable. Rejoué sur 29 photos du bazar (22 au 26/12/2026), un flip avec
+     4 à 9 ordres en face gagne autant que prévu, comme ceux « sur les sites » : seuls les carnets plus chargés sont écartés. */
+  f.known = !(f.patient && f.patient.how === 'ah') || !!(f.patient.sales && f.patient.sales.n >= 3); // ventes AH vraiment observées
+  f.unsure = f.type === 'fusion' && !PEPITES.FUSED.has(f.r.o);
+  f.gem = !f.crowded && (compB + compS) <= GEM_COMP && !(f.compIn > GEM_COMP) && f.wait <= horizon() * 0.25 && f.mg >= 0.04 && f.risk < 35 && f.ph >= 2e5 && f.cyc >= gemCyc() && !(f.trips > GEM_TRIPS) && f.known && !f.unsure;
   f.name = nameOf(f.neu);
   f.tier = tierOf(f.neu);
   return f;
@@ -742,18 +755,18 @@ function compute() {
   let out = [];
   bazaarFlips(out);
   craftFlips(out);
-  out = out.filter(f => f.ph >= MIN_PH && f.cyc >= minCyc() && f.risk < MAX_RISK);
   // Ce que montrent les sites de flips : classement naïf par profit par item / par craft et par profit x volume.
   const liquid = out.filter(f => f.type === 'bz' ? f.b.buyH * 168 >= 500 : true);
   const mark = (arr, key, n) => arr.slice().sort((a, b) => key(b) - key(a)).slice(0, n).forEach(f => { f.listed = true; });
   const bz = liquid.filter(f => f.type === 'bz'), cr = liquid.filter(f => f.type !== 'bz');
   mark(bz, f => f.unit, 25); mark(bz, f => f.unit * Math.min(f.b.buyH, f.b.sellH), 25);
   mark(cr, f => f.unit, 25); mark(cr, f => f.unit * (f.c.rate === Infinity ? 1e3 : Math.min(f.c.rate, 1e3)), 25);
+  // le classement porte sur tous les flips calculés, pas seulement ceux qui restent affichés
+  out = out.filter(f => f.ph >= MIN_PH && f.cyc >= minCyc() && f.risk < MAX_RISK);
   for (const f of out) {
-    f.gem = f.gem && !f.listed;
     let sc = (f.phScore || f.ph) * Math.pow(1 - f.risk / 100, 1.4) * (1 - (f.diff - 1) * 0.13);
     if (f.crowded) sc *= 0.8;
-    if (f.listed) sc *= 0.75;
+    if (f.listed) sc *= 0.9;
     if (f.gem) sc *= 1.15;
     if (f.rs === false) sc *= 0.3;
     f.score = sc;
@@ -771,7 +784,7 @@ function compute() {
 }
 
 /* ====================== Explications détaillées ====================== */
-const TYPE = {bz: 'Flip d\'orders bazar', craft: 'Craft', forge: 'Forge', npc: 'Achat au PNJ', anvil: 'Livres (enclume)'};
+const TYPE = {bz: 'Flip d\'orders bazar', craft: 'Craft', forge: 'Forge', npc: 'Achat au PNJ', anvil: 'Livres (enclume)', fusion: 'Fusion de shards'};
 const HOW = {offer: 'sell offer au bazar', insta: 'vente instantanée au bazar', ah: 'BIN à l\'Hôtel des ventes', npc: 'vente au PNJ'};
 function explain(f) {
   const T = tax(), steps = [], dos = [], donts = [], rows = [];
@@ -811,10 +824,14 @@ function explain(f) {
     if (f.trips > 1) steps.push('Tout ne tient pas dans ton inventaire : compte environ <b>' + nf0.format(Math.ceil(f.trips)) + ' inventaires pleins</b>. Récupère, fabrique et vends par lots.');
     if (f.type === 'craft') steps.push('Crafte ' + nf0.format(nOut) + ' fois (le <b>Supercraft</b>, bien plus rapide, demande le rang VIP). Chaque craft donne ' + r.n + ' item(s).');
     if (f.type === 'forge') steps.push('Lance la <b>Forge</b> (Dwarven Mines) : ' + nOut + ' forge(s) de <b>' + fmtT(forgeH(r)) + '</b> chacune sur ' + S.forge + ' emplacement(s), soit <b>' + fmtT(f.tF) + '</b> d\'attente au total (moins avec Quick Forge du HotM). Le profit/h compte cette attente.');
-    if (f.type === 'anvil') steps.push('À l\'enclume, combine les livres deux par deux : ' + nf0.format(f.Q) + ' combinaison(s), sans coût en coins ni en niveaux.');
+    if (f.type === 'anvil') steps.push('À l\'enclume, combine les livres deux par deux jusqu\'au niveau voulu : ' + nf0.format(f.Q * (Object.values(r.i)[0] - 1)) + ' combinaison(s), sans coût en coins ni en niveaux.');
+    if (f.type === 'fusion') {
+      steps.push('À la <b>Fusion Machine</b> (Tangleburg, Galatea), fais ' + nf0.format(nOut) + ' fusion(s) de ' + c.parts.map(p => p.q + ' ' + esc(nameOf(p.id))).join(' + ') + ' et choisis <b>' + esc(f.name) + '</b>. Chacune donne ' + r.n + ' shards.');
+      dos.push('Fais d\'abord <b>une seule fusion</b> et vérifie que l\'aperçu montre bien ' + r.n + ' shards avant d\'acheter en gros.');
+    }
     const p = f.patient;
     if (p.how === 'offer') steps.push('Vends en <b>sell offer à ' + price(p.infl ? p.b.ask - 0.1 : p.gross) + '</b> (≈ ' + fmtT(f.tOut) + ')' + (p.infl ? '. Le profit est calculé sur la médiane (' + price(p.gross) + '), car le prix retombe souvent' : '') + '.');
-    if (p.how === 'ah') steps.push('Liste en <b>BIN à ' + price(p.gross) + '</b> (1 coin sous le plus bas à ' + price(p.ah.p) + '). Frais de mise en vente ' + pct(p.list) + (p.claim ? ', taxe de retrait ' + fmt(p.claim) : '') + '. 14 emplacements d\'enchères max.');
+    if (p.how === 'ah') steps.push('Liste en <b>BIN à ' + price(p.gross) + '</b> (' + (p.gross < p.ah.p - 1 ? 'prix médian des ventes réelles, le plus bas BIN est' : '1 coin sous le plus bas') + ' à ' + price(p.ah.p) + '). Frais de mise en vente ' + pct(p.list) + (p.claim ? ', taxe de retrait ' + fmt(p.claim) : '') + '. 14 emplacements d\'enchères max.');
     if (p.how === 'npc') steps.push('Vends au PNJ (' + price(p.gross) + ' l\'unité), aucune attente.');
     if (p.how === 'insta') steps.push('Vends en <b>vente instantanée</b>, vers ' + price(p.gross) + ' l\'unité en moyenne (' + nf0.format(p.max) + ' demandés à ce prix).');
     if (S.mode === 'nuit') dos.push('Place les achats le soir, puis fabrique et mets en vente au réveil : une seule des deux attentes peut tourner pendant que tu dors.');
@@ -837,9 +854,9 @@ function explain(f) {
     if (p.b) rows.push(['Achats instantanés / sem. (produit)', fmt(p.b.buyH * 168)]);
   }
   const why = [['', 'Profit estimé : ' + fmt(f.ph) + ' / h sur l\'horizon ' + HORIZON_TXT[S.mode] + '.']].concat(f.R);
-  if (f.listed) why.push(['warn', 'Listé en haut des sites de flips (classement par profit unitaire ou profit x volume) : beaucoup de joueurs le voient (score -25 %).']);
+  if (f.listed) why.push(['warn', 'Listé en haut des sites de flips (classement par profit unitaire ou profit x volume) : beaucoup de joueurs le voient (score -10 %).']);
   if (f.crowded) why.push(['warn', 'Très surveillé : beaucoup d\'ordres au même prix, c\'est le genre de flip listé partout (score -20 %).']);
-  if (f.gem) why.push(['gain', 'Pépite : peu d\'ordres concurrents à l\'achat et à la vente, file d\'attente courte, marge correcte, gain d\'au moins ' + fmt(gemCyc()) + ' par cycle (score +15 %).']);
+  if (f.gem) why.push(['gain', 'Pépite : ' + GEM_COMP + ' ordres concurrents au plus à l\'achat et à la vente, file d\'attente courte, marge correcte, gain d\'au moins ' + fmt(gemCyc()) + ' par cycle (score +15 %).']);
   why.push(['', 'Difficulté ' + f.diff + ' / 5 : score -' + Math.round((f.diff - 1) * 13) + ' %. Risque ' + f.risk + ' / 100.']);
   const ext = 'https://sky.coflnet.com/item/' + encodeURIComponent(f.type === 'bz' ? f.id : f.neu);
   return '<div><h4>Comment faire</h4><ol>' + steps.map(s => '<li>' + s + '</li>').join('') + '</ol>' +
@@ -851,7 +868,7 @@ function explain(f) {
 }
 
 /* ====================== Affichage ====================== */
-const TABS = [['all', 'Tous'], ['bz', 'Orders bazar'], ['craft', 'Crafts'], ['forge', 'Forge'], ['npc', 'Achats PNJ'], ['anvil', 'Livres'], ['gem', 'Pépites']];
+const TABS = [['all', 'Tous'], ['bz', 'Orders bazar'], ['craft', 'Crafts'], ['forge', 'Forge'], ['npc', 'Achats PNJ'], ['anvil', 'Livres'], ['fusion', 'Fusions'], ['gem', 'Pépites']];
 const TABS_LONG = [['all', 'Tous'], ['fusion', 'Fusions'], ['livres', 'Livres'], ['forge', 'Forge'], ['craft', 'Crafts'], ['order', 'Orders calmes'], ['npc', 'Ventes PNJ'], ['troc', 'Échanges PNJ'], ['gem', 'Pépites']];
 const tabs = () => S.mode === 'long' ? TABS_LONG : TABS;
 // flips à la journée : comptés en profit par jour, donc triés à part de ceux à l'heure
@@ -916,7 +933,7 @@ function render() {
   const top10 = FLIPS.slice().sort((a, b) => b.score - a.score).slice(0, 10).reduce((s, f) => s + f.ph, 0);
   $('kpis').innerHTML = [
     ['Flips rentables', nf0.format(counts.all)],
-    ['Pépites peu surveillées', nf0.format(gems)],
+    ['Pépites', nf0.format(gems)],
     S.mode === 'long' ? ['Meilleur profit / jour', fmt(DAY.reduce((m, f) => Math.max(m, f.day), 0))] : ['Profit / h cumulé top 10', fmt(top10)],
     ['Maire', esc(D.mayorName || '…') + (D.derpy ? ' : taxe AH x4' : '') + (D.taxMult > 1 ? ' : taxe bazar x2' : '') + (D.spree ? ' : limite PNJ x10' : '')]
   ].map(k => '<div class="kpi"><span>' + k[0] + '</span><strong>' + k[1] + '</strong></div>').join('');

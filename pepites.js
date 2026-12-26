@@ -233,5 +233,5 @@ function explain(f, C) {
     '</div><div><h4>Chiffres</h4><table>' + rows.map(r => '<tr><td>' + r[0] + '</td><td class="n">' + r[1] + '</td></tr>').join('') + '</table>' + ul('Pourquoi ce score', 'why', why) +
     '<p class="links note">Historique des prix : <a href="https://sky.coflnet.com/item/' + encodeURIComponent(f.o.id) + '" target="_blank" rel="noopener">voir sur Coflnet</a></p></div>';
 }
-return {compute, card, explain};
+return {compute, card, explain, BOOKS, FUSED};
 })();
