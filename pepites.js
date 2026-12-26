@@ -3,7 +3,12 @@
    qu'une petite part du volume quotidien réel, et le plus prudent du profit médian et du profit actuel. */
 window.PEPITES = (() => {
 'use strict';
-const FAM = {fusion: 'Fusion de shards', livres: 'Livres combinés', forge: 'Forge', craft: 'Craft', order: 'Order calme', npc: 'Vente au PNJ'};
+const FAM = {fusion: 'Fusion de shards', livres: 'Livres combinés', forge: 'Forge', craft: 'Craft', order: 'Order calme', npc: 'Vente au PNJ', troc: 'Échange avec un PNJ'};
+// Part du profit théorique qui reste avec 3 passages par jour face aux autres joueurs qui repassent devant (estimée sur les
+// photos du bazar du 12 au 26 décembre 2026, valeur prudente). La forge et la vente au PNJ n'ont pas cette course au prix.
+const REAL = {fusion: 0.75, livres: 0.85, forge: 1, craft: 0.8, order: 0.8, npc: 1, troc: 0.8};
+// Fusions déjà listées sur la page publique de Coflnet : montrées, mais jamais « pépite ».
+const PUBLIC = new Set(['JORMUNG', 'TROGLOBYTE', 'BAMBLOOM', 'MAGGOT', 'BRAMBLE', 'TIDE', 'CASCADE', 'GOLDFIN', 'TOAD'].map(x => 'SHARD_' + x));
 // Livres combinables à l'enclume jusqu'au niveau V (vérifié sur le wiki). Les niveaux VI et VII ne se combinent pas.
 const BOOKS = ['PROSPERITY', 'SMARTY_PANTS', 'LAPIDARY', 'FEAST', 'CHARM', 'PESTERMINATOR', 'OVERLOAD', 'ICE_COLD', 'BIG_BRAIN', 'QUANTUM', 'VICIOUS',
   'ULTIMATE_WISDOM', 'ULTIMATE_LAST_STAND', 'ULTIMATE_SOUL_EATER', 'ULTIMATE_REITERATE', 'ULTIMATE_SWARM', 'ULTIMATE_LEGION', 'ULTIMATE_CHIMERA'];
@@ -31,7 +36,7 @@ function compute(C) {
     if (!p || !h || !p.sell_summary[0] || !p.buy_summary[0]) return cache[id] = null;
     const near = (L, tol) => L.filter(o => Math.abs(o.pricePerUnit / L[0].pricePerUnit - 1) <= tol);
     const sum = (L, k) => L.reduce((s, o) => s + o[k], 0);
-    const q = p.quick_status, inDay = q.sellMovingWeek / 7, outDay = q.buyMovingWeek / 7;
+    const w = C.flows(id), inDay = w.sellW / 7, outDay = w.buyW / 7;
     const nb = sum(near(p.sell_summary, 0.005), 'orders'), ns = sum(near(p.buy_summary, 0.005), 'orders');
     const cut = n => n <= 4 ? 0.1 : n <= 8 ? 0.07 : 0.05;
     return cache[id] = {id, h, bid: p.sell_summary[0].pricePerUnit, ask: p.buy_summary[0].pricePerUnit, inDay, outDay, nb, ns,
@@ -59,11 +64,11 @@ function compute(C) {
       const m = mk(neu2bz[i] || i); if (!m) return;
       parts.push({m, q, neu: neu2bz[i] ? i : bz2neu(i)});
     }
-    if (!parts.length) return;
+    if (!parts.length || C.eventStop([o.id, ...parts.map(p => p.m.id)])) return;
     const {off, ins, late} = replay(o, r.n, parts, coins);
     if (off.length < 18) return;
     const cost = coins + parts.reduce((s, p) => s + buyAt(p.m.bid + 0.1, p.m.ask) * p.q, 0);
-    const now = (o.ask - 0.1) * r.n * (1 - T) - cost, mid = med(off), unit = Math.min(now, mid);
+    const now = (o.ask - 0.1) * r.n * (1 - T) - cost, mid = med(off), unit = Math.min(now, mid, late.length ? med(late) : mid);
     const ok = part(off, v => v > 0), okI = part(ins, v => v > 0), mg = unit / cost;
     if (unit <= 0 || mg < 0.04 || ok < 0.9 || now < 0.4 * mid) return;
     const flow = Math.min(o.getOut / r.n, ...parts.map(p => Math.min(p.m.getIn, orderCap(p.m.id)) / p.q));
@@ -76,19 +81,23 @@ function compute(C) {
   }
 
   function push(f) {
-    f.type = 'day'; f.day = f.Q * f.unit; f.cap = f.Q * f.cost;
+    f.type = 'day'; f.real = REAL[f.fam]; f.listed = f.fam === 'fusion' && PUBLIC.has(f.o.id); f.day = f.Q * f.unit * f.real; f.cap = f.Q * f.cost;
     if (f.day < MIN_DAY) return;
     f.wait = Math.max(0, ...f.parts.map(p => p.m.aheadB)); f.waitS = f.fam === 'npc' ? 0 : f.o.aheadS;
     f.comp = Math.max(0, ...f.parts.map(p => p.m.nb)); f.compS = f.fam === 'npc' ? 0 : f.o.ns;
-    if (f.wait > 1.5 || f.waitS > 3) return;
+    if (f.wait > 0.75 || f.waitS > 1) return;
+    // la file des concurrents passe avant ta quantité : achat, fabrication et vente doivent tenir en 48 h
+    f.tIn = Math.max(f.tIn, ...f.parts.map(p => 24 * (p.m.aheadB + f.Q * p.q / p.m.inDay)));
+    if (f.fam !== 'npc') f.tOut = Math.max(f.tOut, 24 * (f.o.aheadS + f.Q * f.n / f.o.outDay));
+    if (cycleH(f) > 48) return;
     f.unsure = UNSURE.has(f.r && f.r.o);
-    let risk = 10 + (1 - f.ok) * 100 + (f.okI >= 0.9 ? 0 : f.okI >= 0.5 ? 10 : 20) + (f.exitNow > 0 ? 0 : 5) + (f.wait > 0.75 ? 8 : 0) + (f.waitS > 1.5 ? 8 : 0) + (f.comp > 8 ? 6 : 0) + (f.unsure ? 20 : 0) + (f.mg < 0.07 && f.fam !== 'npc' ? 8 : 0);
+    let risk = 10 + (1 - f.ok) * 100 + (f.okI >= 0.9 ? 0 : f.okI >= 0.5 ? 10 : 20) + (f.exitNow > 0 ? 0 : 5) + (f.wait > 0.4 ? 8 : 0) + (f.waitS > 0.6 ? 8 : 0) + (f.comp > 8 ? 6 : 0) + (f.unsure ? 20 : 0) + (f.mg < 0.07 && f.fam !== 'npc' ? 8 : 0);
     const h = C.histOf(f.o.id);
     if (h && h.trend && h.trend < 0.6) { risk += 12; f.fall = h.trend; }
     f.risk = Math.round(Math.min(100, risk));
-    f.diff = {npc: 1, order: 1, craft: 2, forge: 2, livres: 2, fusion: 3}[f.fam] + (f.parts.length > 2 ? 1 : 0) + (f.hand > 0.4 ? 1 : 0);
+    f.diff = {npc: 1, order: 1, craft: 2, forge: 2, livres: 2, troc: 2, fusion: 3}[f.fam] + (f.parts.length > 2 ? 1 : 0) + (f.hand > 0.4 ? 1 : 0);
     // pépite : tient sur 7 jours, files courtes, et une sortie de secours ou un carnet calme
-    f.gem = !f.unsure && f.rs !== false && f.ok >= 0.95 && f.risk <= 25 && f.comp <= 12 && f.wait <= 0.5 && f.waitS <= 1 && !f.fall && f.day >= 3e6 &&
+    f.gem = !f.unsure && !f.listed && f.rs !== false && f.ok >= 0.95 && f.risk <= 25 && f.comp <= 12 && f.wait <= 0.5 && f.waitS <= 1 && !f.fall && f.day >= 3e6 &&
       (f.fam === 'order' ? f.flat >= 0.6 && f.fwd >= 0.95 && f.comp <= 5 : f.fam === 'npc' ? f.comp <= 8 : (f.fam !== 'fusion' || FUSED.has(f.o.id)) && f.okI >= 0.8 && f.late >= 0.9 && f.exitNow > 0 && f.mg >= 0.1);
     f.score = f.day * Math.pow(1 - f.risk / 100, 1.4) * (1 - (f.diff - 1) * 0.08) * (f.gem ? 1.15 : 1) * (f.rs === false ? 0.3 : 1);
     f.key = f.fam + (f.r ? JSON.stringify(f.r.i) : '') + f.o.id;
@@ -106,14 +115,15 @@ function compute(C) {
   for (const r of D.rec.recipes) {
     if (r.t === 'forge') {
       const h = r.dur / 3600 * (D.forgeMult || 1); if (h < 0.5) continue;
-      const runs = h <= 2 ? 4 : h <= 6 ? 3 : Math.max(1, Math.floor(24 / h));
-      recipe('forge', r, {sec: 30, max: S.forge * runs, add: {durH: h, runs}});
+      if (h > 40) continue;
+      const runs = h <= 2 ? 4 : h <= 6 ? 3 : h <= 24 ? Math.floor(24 / h) : 24 / h;
+      recipe('forge', r, {sec: 30, max: Math.max(1, S.forge * runs), add: {durH: h, runs}});
     } else if (r.t === 'craft') recipe('craft', r, {sec: 2 + 15 * Object.values(r.i).reduce((s, q) => s + q, 0) / 2240});
-    else if (r.o === 'WOOD_SINGULARITY') recipe('craft', r, {sec: 150, add: {npc: r.npc}});
+    else if (r.o === 'WOOD_SINGULARITY') recipe('troc', r, {sec: 150, add: {npc: r.npc}});
   }
   // 4. Orders calmes et ventes au PNJ
   for (const id in D.bz) {
-    const m = mk(id); if (!m) continue;
+    const m = mk(id); if (!m || C.eventStop([id])) continue;
     const rows = m.h.filter(x => x && x[0] && x[1]); if (rows.length < 18) continue;
     const bids = rows.map(x => x[0]), mb = med(bids), neu = bz2neu(id), npc = npcOf(neu);
     if (npc && m.inDay * 7 >= 1500) {
@@ -156,18 +166,21 @@ function compute(C) {
 const shard = id => id.replace(/^SHARD_/, '').toLowerCase().replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
 
 // premier cycle complet : achat, forge puis vente
-const cycleH = f => f.tIn + (f.durH ? f.durH * f.runs : 0) + f.tOut + f.hand;
+const cycleH = f => f.tIn + (f.durH ? f.durH * Math.max(1, f.runs) : 0) + f.tOut + f.hand;
+
+const per = f => f.fam === 'fusion' ? ' par fusion' : f.n > 1 ? ' par craft de ' + f.n : ' chacun';
 
 function card(f, i, C) {
   const {esc, fmt, nf0, pct} = C, tags = ['<span class="tag blue">' + FAM[f.fam] + '</span>', '<span class="tag">1 à 2 jours</span>'];
   if (f.gem) tags.push('<span class="tag gold">Pépite</span>');
+  if (f.listed) tags.push('<span class="tag">Sur les sites</span>');
   if (f.unsure) tags.push('<span class="tag warn">Recette à vérifier</span>');
   if (f.rs === false) tags.push('<span class="tag bad">Recette bloquée</span>');
   else if (f.req && f.rs !== true || f.fam === 'fusion') tags.push('<span class="tag warn">' + esc(f.req) + ' ?</span>');
   return '<details class="flip" data-i="' + i + '"><summary>' +
     '<div class="nm"><b>' + C.icon({type: 'bz', id: f.o.id, tier: f.tier}) + esc(f.name) + '</b><div class="tags">' + tags.join('') + '</div></div>' +
     '<div class="m"><span>Profit / jour</span><strong class="pos">' + fmt(f.day) + '</strong><span>marge ' + pct(f.mg) + '</span></div>' +
-    '<div class="m"><span>' + (f.fam === 'fusion' ? 'Fusions' : 'Quantité') + ' / jour</span><strong>' + nf0.format(f.Q) + '</strong><span>' + fmt(f.unit) + ' chacun' + (f.fam === 'fusion' ? 'e' : '') + '</span></div>' +
+    '<div class="m"><span>' + (f.fam === 'fusion' ? 'Fusions' : 'Quantité') + ' / jour</span><strong>' + nf0.format(f.Q) + '</strong><span>' + fmt(f.unit) + per(f) + '</span></div>' +
     '<div class="m"><span>Capital · durée du cycle</span><strong>' + fmt(f.cap) + '</strong><span>' + C.fmtT(cycleH(f)) + ', dont ' + C.fmtT(Math.max(f.hand, 1 / 30)) + ' de clics</span></div>' +
     '<div class="m"><span>Risque · rentable sur 7 j</span><strong class="' + C.riskCls(f.risk) + '">' + C.riskTxt(f.risk) + '</strong><span>' + Math.round(f.ok * f.okN) + ' photos sur ' + f.okN + '</span></div>' +
     '</summary><div class="body"></div></details>';
@@ -186,8 +199,8 @@ function explain(f, C) {
     dos.push('Fais d\'abord <b>une seule fusion</b> et vérifie que l\'aperçu montre bien 2 shards avant d\'acheter en gros.');
   }
   if (f.fam === 'livres') { st.push('À l\'enclume, combine les livres deux par deux jusqu\'au niveau V : ' + (2 ** (5 - f.from) - 1) + ' combinaisons par livre final, sans coût en coins ni en niveaux.'); no.push('N\'essaie pas d\'aller au niveau VI : ces livres ne se combinent pas au-delà de V.'); }
-  if (f.fam === 'forge') { st.push('Lance ' + C.S.forge + ' forge(s) de <b>' + fmtT(f.durH) + '</b>, ' + (f.runs > 1 ? f.runs + ' fois dans la journée' : 'une fois par jour, idéalement la nuit') + '.'); dos.push('Les flips de forge se partagent tes emplacements : prends les meilleurs, ne les additionne pas. Règle ton nombre d\'emplacements dans Réglages.'); }
-  if (f.fam === 'craft') st.push(f.npc ? 'Va voir <b>' + esc(f.npc) + '</b> et échange tout contre ' + N + ' × ' + esc(f.name) + '.' : 'Crafte ' + N + ' fois (' + f.n + ' item(s) par craft).');
+  if (f.fam === 'forge') { st.push('Lance ' + C.S.forge + ' forge(s) de <b>' + fmtT(f.durH) + '</b>, ' + (f.runs < 1 ? 'soit moins d\'une fournée par jour' : f.runs > 1 ? f.runs + ' fois dans la journée' : 'une fois par jour, idéalement la nuit') + '.'); dos.push('Les flips de forge se partagent tes emplacements : prends les meilleurs, ne les additionne pas. Règle ton nombre d\'emplacements dans Réglages.'); }
+  if (f.fam === 'craft' || f.fam === 'troc') st.push(f.npc ? 'Va voir <b>' + esc(f.npc) + '</b> et échange tout contre ' + N + ' × ' + esc(f.name) + '.' : 'Crafte ' + N + ' fois (' + f.n + ' item(s) par craft).');
   if (f.fam === 'npc') {
     st.push('Vends à n\'importe quel PNJ marchand : <b>' + price(f.sell) + '</b> pièce, tout de suite et sans taxe.');
     dos.push('Limite de 500 M de ventes PNJ par jour, tous items confondus : ce flip en prend ' + pct(f.npcShare) + '.');
@@ -196,19 +209,19 @@ function explain(f, C) {
     st.push('Vends <b>' + nf0.format(f.Q * f.n) + '</b> en <b>sell offer à ' + price(f.sell) + '</b>, en petits lots. Vente estimée : ' + fmtT(f.tOut) + '.');
     if (f.fam === 'order') { dos.push('Repasse 2 ou 3 fois par jour : le meilleur prix d\'achat est resté stable ' + pct(f.flat) + ' du temps entre deux photos du bazar.'); no.push('Ne monte pas ton buy order au-dessus de <b>' + price(f.maxBuy) + '</b>. N\'achète pas en instantané.'); }
     else {
-      if (f.exitNow > 0) dos.push('Pressé ? En vente instantanée tu gagnes encore ' + fmt(f.exitNow) + ' par ' + (f.fam === 'fusion' ? 'fusion' : 'unité') + '.'); else no.push('Ne vends pas en instantané : perte de ' + fmt(-f.exitNow) + ' par ' + (f.fam === 'fusion' ? 'fusion' : 'unité') + ' en ce moment.');
+      if (f.exitNow > 0) dos.push('Pressé ? En vente instantanée tu gagnes encore ' + fmt(f.exitNow) + ' par ' + (f.fam === 'fusion' ? 'fusion' : f.n > 1 ? 'craft' : 'unité') + '.'); else no.push('Ne vends pas en instantané : perte de ' + fmt(-f.exitNow) + ' par ' + (f.fam === 'fusion' ? 'fusion' : f.n > 1 ? 'craft' : 'unité') + ' en ce moment.');
       if (f.instaBuy > 0) dos.push('Si un buy order ne part pas, l\'achat instantané des ingrédients laisse encore ' + fmt(f.instaBuy) + ' de profit.'); else no.push('N\'achète pas les ingrédients en instantané : il n\'y a plus de profit.');
     }
   }
   if (f.clash.length) no.push('Ne cumule pas à fond avec : ' + f.clash.map(esc).join(', ') + ' (même achat, donc même volume disponible).');
   if (f.unsure) no.push('Recette non confirmée par une deuxième source : regarde-la en jeu avant d\'acheter.');
-  const rows = [['Coût ' + (f.fam === 'fusion' ? 'd\'une fusion' : 'par unité'), fmt(f.cost)], ['Profit net retenu', fmt(f.unit)], ['Profit / jour', fmt(f.day)],
+  const rows = [['Coût ' + (f.fam === 'fusion' ? 'd\'une fusion' : f.n > 1 ? 'd\'un craft (' + f.n + ' items)' : 'par unité'), fmt(f.cost)], ['Profit net retenu', fmt(f.unit)], ['Profit / jour retenu', fmt(f.day)], ['Profit / jour sans concurrence', fmt(f.day / f.real)],
     ['Attente avant ton order (achat)', fmtT(f.wait * 24)], ['Ordres au meilleur prix (achat / vente)', f.comp + ' / ' + f.compS],
     ['Volume / jour (achat le plus rare)', fmt(Math.min(...f.parts.map(p => p.m.inDay)))]];
   if (f.late != null) rows.push(['Rentable en revendant un jour plus tard', pct(f.late)]);
   if (f.fam !== 'npc') rows.push(['Attente avant ton offre (vente)', fmtT(f.waitS * 24)], ['Volume / jour (vente)', fmt(f.o.outDay)]);
   if (f.exit != null && f.fam !== 'npc') rows.push(['Vente instantanée rentable', Math.round(f.okI * f.okN) + ' photos sur ' + f.okN]);
-  const why = ['Le profit par jour est un rythme de croisière : le premier cycle, achat puis vente, prend plutôt un à deux jours et peut immobiliser jusqu\'à deux fois le capital affiché.', 'Quantité limitée à 5 à 10 % du volume quotidien réel, selon le nombre d\'ordres en face.', 'Profit retenu : le plus bas entre la médiane des 7 derniers jours et maintenant.', 'Risque ' + f.risk + ' / 100, difficulté ' + f.diff + ' / 5.'];
+  const why = ['Le profit par jour est un rythme de croisière : le premier cycle, achat puis vente, prend plutôt un à deux jours et peut immobiliser jusqu\'à deux fois le capital affiché.', f.real < 1 ? 'Profit réduit de ' + pct(1 - f.real) + ' pour tenir compte des autres joueurs qui repassent devant tes orders, avec 3 passages par jour. Avec un seul passage, compte plutôt la moitié.' : 'Pas de réduction pour la concurrence : ' + (f.fam === 'forge' ? 'c\'est le nombre d\'emplacements de forge qui limite.' : 'le PNJ achète toujours au même prix.'), 'Quantité limitée à 5 à 10 % du volume quotidien réel, selon le nombre d\'ordres en face.', 'Profit retenu : le plus bas entre la médiane des 7 derniers jours, maintenant et une revente un jour plus tard.', 'Risque ' + f.risk + ' / 100, difficulté ' + f.diff + ' / 5.'];
   if (f.gem) why.push('Pépite : rentable presque tout le temps sur 7 jours, file d\'attente courte' + (f.fam === 'order' ? ' et carnet calme.' : f.fam === 'npc' ? ' et vente garantie.' : ' et sortie de secours en vente instantanée.'));
   if (f.fall) why.push('Le volume a chuté cette semaine : reste sur de petites quantités.');
   const ul = (t, c, L) => L.length ? '<h4>' + t + '</h4><ul class="' + c + '">' + L.map(s => '<li>' + s + '</li>').join('') + '</ul>' : '';

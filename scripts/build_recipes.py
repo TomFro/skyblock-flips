@@ -64,6 +64,19 @@ for f in sorted(glob.glob(os.path.join(src, 'items', '*.json'))):
         if req and rec['t'] != 'npc': rec['req'] = req
         recipes.append(rec)
 
+# corrections relues sur le wiki (déc. 2026) : prix remisés par la réputation, prérequis qui ne valent que pour une des recettes
+COINS = {('MAGE_EMISSARY_NPC', 'GRAND_EXP_BOTTLE'): 5000, ('MAGE_EMISSARY_NPC', 'TITANIC_EXP_BOTTLE'): 750000,
+         ('MAGE_EMISSARY_NPC', 'KUUDRA_TIER_KEY'): 200000, ('ULYN_NPC', 'NETHER_STALK'): 25, ('AN_NPC', 'NETHER_STALK'): 25,
+         ('FARM_MERCHANT_NPC', 'INK_SACK-3'): 5}
+for r in recipes:
+    c = COINS.get((r.get('npcid'), r['o']))
+    if c and 'SKYBLOCK_COIN' in r['i']:
+        r['i']['SKYBLOCK_COIN'] = c * (r['n'] if r['o'] == 'INK_SACK-3' else 1)
+    if r['o'] == 'SULPHURIC_COAL' and r['n'] == 4:
+        r.pop('req', None)
+    if r['o'] == 'GOLDEN_PLATE' and r['t'] == 'forge':
+        r['req'] = 'HotM 3'
+
 # noms des PNJ calculés après coup (le PNJ peut apparaître avant ses items)
 for r in recipes:
     if r['t'] == 'npc':
