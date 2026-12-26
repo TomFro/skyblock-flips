@@ -93,3 +93,6 @@ td.n,th.n{text-align:end;font-variant-numeric:tabular-nums;white-space:nowrap}
   .status{flex-basis:100%;order:3}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+.stale{background:var(--card2);border-bottom:2px solid var(--gold);padding:10px 0}
+.stale[hidden]{display:none}
+.stale .wrap{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
