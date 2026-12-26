@@ -155,8 +155,11 @@ function compute(C) {
 
 const shard = id => id.replace(/^SHARD_/, '').toLowerCase().replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
 
+// premier cycle complet : achat, forge puis vente
+const cycleH = f => f.tIn + (f.durH ? f.durH * f.runs : 0) + f.tOut + f.hand;
+
 function card(f, i, C) {
-  const {esc, fmt, nf0, pct} = C, tags = ['<span class="tag blue">' + FAM[f.fam] + '</span>', '<span class="tag">À la journée</span>'];
+  const {esc, fmt, nf0, pct} = C, tags = ['<span class="tag blue">' + FAM[f.fam] + '</span>', '<span class="tag">1 à 2 jours</span>'];
   if (f.gem) tags.push('<span class="tag gold">Pépite</span>');
   if (f.unsure) tags.push('<span class="tag warn">Recette à vérifier</span>');
   if (f.rs === false) tags.push('<span class="tag bad">Recette bloquée</span>');
@@ -165,7 +168,7 @@ function card(f, i, C) {
     '<div class="nm"><b>' + C.icon({type: 'bz', id: f.o.id, tier: f.tier}) + esc(f.name) + '</b><div class="tags">' + tags.join('') + '</div></div>' +
     '<div class="m"><span>Profit / jour</span><strong class="pos">' + fmt(f.day) + '</strong><span>marge ' + pct(f.mg) + '</span></div>' +
     '<div class="m"><span>' + (f.fam === 'fusion' ? 'Fusions' : 'Quantité') + ' / jour</span><strong>' + nf0.format(f.Q) + '</strong><span>' + fmt(f.unit) + ' chacun' + (f.fam === 'fusion' ? 'e' : '') + '</span></div>' +
-    '<div class="m"><span>Capital · ton temps</span><strong>' + fmt(f.cap) + '</strong><span>≈ ' + C.fmtT(Math.max(f.hand, 1 / 30)) + ' de clics</span></div>' +
+    '<div class="m"><span>Capital · durée du cycle</span><strong>' + fmt(f.cap) + '</strong><span>' + C.fmtT(cycleH(f)) + ', dont ' + C.fmtT(Math.max(f.hand, 1 / 30)) + ' de clics</span></div>' +
     '<div class="m"><span>Risque · rentable sur 7 j</span><strong class="' + C.riskCls(f.risk) + '">' + C.riskTxt(f.risk) + '</strong><span>' + Math.round(f.ok * f.okN) + ' photos sur ' + f.okN + '</span></div>' +
     '</summary><div class="body"></div></details>';
 }
