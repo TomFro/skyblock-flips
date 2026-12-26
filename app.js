@@ -49,21 +49,23 @@ const D = {bz:null, bzLive:false, bzTime:0, items:{}, rec:null, hist:null, mayor
   ah:null, ahTime:0, ahLoading:false, coll:null, unlocked:null, profileName:''};
 const track = {};           // suivi des undercuts pendant la session : id -> {b,a,ch,t0}
 let FLIPS = [], DAY = [], shown = 40;
-const dayCtx = () => ({D, S, T: tax(), neu2bz, bz2neu, npcOf, nameOf, tierOf, histOf, reqState, orderMax, esc, fmt, nf0, pct, price, fmtT, icon, riskCls, riskTxt});
+const dayCtx = () => ({D, S, flows, eventStop, T: tax(), neu2bz, bz2neu, npcOf, nameOf, tierOf, histOf, reqState, orderMax, esc, fmt, nf0, pct, price, fmtT, icon, riskCls, riskTxt});
 
 /* ====================== Identifiants ====================== */
 const bz2neu = id => { const m = id.match(/^ENCHANTMENT_(.+)_(\d+)$/); return m ? m[1] + '-' + m[2] : id.replace(':', '-'); };
 let neu2bz = {};
+const BOOK_NAME = {REITERATE: 'DUPLEX'}; // l'ID interne n'est pas toujours le nom affiché en jeu
 const title = s => s.toLowerCase().replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
 function nameOf(neu) {
   const m = neu.match(/^(.+)-(\d+)$/);
   const bzid = neu2bz[neu];
   if (bzid && bzid.startsWith('ENCHANTMENT_') && m) {
     const ult = m[1].startsWith('ULTIMATE_');
-    return 'Livre ' + title(ult ? m[1].slice(9) : m[1]) + ' ' + roman(+m[2]) + (ult ? ' (ultime)' : '');
+    const base = ult ? m[1].slice(9) : m[1];
+    return 'Livre ' + title(BOOK_NAME[base] || base) + ' ' + roman(+m[2]) + (ult ? ' (ultime)' : '');
   }
   const it = D.items[bzid || neu] || D.items[neu.replace('-', ':')];
-  return (it && it.name) || (D.rec && D.rec.names[neu]) || title(neu);
+  return (it && it.name && it.name.replace(/§./g, '')) || (D.rec && D.rec.names[neu]) || title(neu);
 }
 const tierOf = neu => (D.items[neu2bz[neu] || neu] || {}).tier || 'COMMON';
 const npcOf = neu => (D.items[neu2bz[neu] || neu] || {}).npc_sell_price || 0;
@@ -108,25 +110,72 @@ function sbDate(t = Date.now()) {
   const s = Math.floor(t / 1000) - 1560275700;
   return {year: Math.floor(s / 446400) + 1, month: Math.floor(s % 446400 / 37200), day: Math.floor(s % 37200 / 1200) + 1};
 }
-const realMonth = () => new Date().getUTCMonth() + 1;
-const cycleYear = n => () => sbDate().year % 12 === n;
-const FIESTA = {ok: () => hasPerk(/mining fiesta/i), when: 'pendant la Mining Fiesta (atout de Cole)'};
-const GREAT_SPOOK = {ok: () => realMonth() === 10, when: 'pendant le Great Spook, en octobre'};
-const NPC_GATE = {
-  LIZ_NPC: {ok: () => hasPerk(/stock exchange/i), when: 'quand Diaz est maire ou ministre avec l\'atout Stock Exchange'},
-  DOUG_NPC: {ok: () => hasPerk(/chivalrous carnival/i), when: 'pendant le carnaval de Foxy (atout Chivalrous Carnival)'},
-  FEAR_MONGERER_NPC: {ok: () => { const d = sbDate(); return d.month === 7 && d.day >= 26 || d.month === 8 && d.day <= 3; }, when: 'autour du Spooky Festival (fin d\'automne SkyBlock)'},
-  ORINGO_NPC: {ok: () => { const d = sbDate(); return (d.month === 3 || d.month === 9) && d.day <= 3; }, when: 'pendant le Traveling Zoo'},
-  BAKER_NPC: {ok: () => { const d = sbDate(); return d.month === 11 && d.day >= 29; }, when: 'pendant le Nouvel An SkyBlock'},
-  FEAST_BAKER_SCOTT_NPC: {ok: () => { const m = sbDate().month; return m >= 6 && m <= 8 || hasPerk(/grand feast/i); }, when: 'pendant le Harvest Feast (automne SkyBlock, ou toute l\'année avec Finnegan)'},
-  LUKAS_THE_AQUARIST_NPC: {ok: cycleYear(6), when: 'pendant l\'année du Phoque (une année SkyBlock sur 12)'},
-  AGNES_NPC: {ok: cycleYear(8), when: 'pendant l\'année de la Sorcière (une année SkyBlock sur 12)'},
-  PIG_SHOP_NPC: {ok: cycleYear(11), when: 'pendant l\'année du Cochon (une année SkyBlock sur 12)'},
-  TYASHOI_ALCHEMIST_NPC: GREAT_SPOOK, VARGUL_NPC: GREAT_SPOOK
+const realMonth = t => new Date(t).getUTCMonth() + 1;
+// Chaque condition reçoit une date : un flip doit pouvoir se faire maintenant ET jusqu'à la fin de son rythme.
+const inMonth = (t, m, a, b) => { const d = sbDate(t); return d.month === m && d.day >= a && d.day <= b; };
+const cycleYear = n => t => sbDate(t).year % 12 === n;
+// Le maire change le 27 Late Spring : après cette date, seuls comptent les atouts du candidat en tête du vote.
+const mayorEnd = () => {
+  const seen = (D.mayor && D.mayor.lastUpdated) || Date.now(); // les atouts connus valent jusqu'à l'élection qui suit leur lecture
+  const end = (1560275700 + (sbDate(seen).year - 1) * 446400 + 2 * 37200 + 26 * 1200) * 1000;
+  return end > seen ? end : end + 446400e3;
 };
-const ITEM_GATE = {FIESTA_FLASK: FIESTA, 'ATTRIBUTE_SHARD_FIESTA_FORTUNE-1': FIESTA};
-const WINTER = {ok: () => realMonth() === 12 || sbDate().month === 11, when: 'quand Jerry\'s Workshop est ouvert (décembre, ou fin d\'hiver SkyBlock)'};
-const npcGate = r => r.t !== 'npc' ? null : ITEM_GATE[r.o] || NPC_GATE[r.npcid] || (r.isl === 'winter' ? WINTER : null);
+function perkAt(re, t) {
+  if (t < mayorEnd()) return hasPerk(re);
+  const c = (D.mayor && D.mayor.current && D.mayor.current.candidates) || [];
+  const lead = c.slice().sort((x, y) => (y.votes || 0) - (x.votes || 0))[0];
+  return !!lead && (lead.perks || []).some(p => re.test(p.name));
+}
+const perk = re => t => perkAt(re, t);
+const EV = {
+  FISH: {ok: t => perkAt(/fishing festival/i, t) && sbDate(t).day <= 3 || perkAt(/extra event/i, t) && inMonth(t, 5, 22, 24), when: 'pendant le Fishing Festival (Marina)'},
+  DIANA: {ok: perk(/mythological ritual/i), when: 'pendant le Mythological Ritual (Diana)'},
+  FIESTA: {ok: perk(/mining fiesta/i), when: 'pendant la Mining Fiesta (Cole)'},
+  STONKS: {ok: perk(/stock exchange/i), when: 'quand Diaz est maire ou ministre avec l\'atout Stock Exchange'},
+  SPOOKY: {ok: t => inMonth(t, 7, 29, 31), when: 'pendant le Spooky Festival (29 au 31 Autumn)'},
+  GSPOOK: {ok: t => realMonth(t) === 10, when: 'pendant le Great Spook, en octobre'},
+  WORKSHOP: {ok: t => realMonth(t) === 12 || sbDate(t).month === 11, when: 'quand Jerry\'s Workshop est ouvert (décembre, ou fin d\'hiver SkyBlock)'},
+  JERRY: {ok: t => inMonth(t, 11, 24, 26), when: 'pendant la Season of Jerry (24 au 26 Late Winter)'},
+  PARTY: {ok: t => perkAt(/a time for giving/i, t) && (realMonth(t) === 12 || sbDate(t).month === 11), when: 'avec l\'atout A Time for Giving (Foxy)'},
+  FEAST: {ok: t => { const m = sbDate(t).month; return m >= 6 && m <= 8 || perkAt(/grand feast/i, t); }, when: 'pendant le Harvest Feast (automne SkyBlock)'},
+  GRANDF: {ok: perk(/grand feast/i), when: 'pendant le Grand Feast (Finnegan)'},
+  CARNIVAL: {ok: perk(/chivalrous carnival/i), when: 'pendant le carnaval de Foxy'},
+  SEAL: {ok: cycleYear(6), when: 'pendant l\'année du Phoque'},
+  WITCH: {ok: cycleYear(8), when: 'pendant l\'année de la Sorcière'},
+  PIG: {ok: cycleYear(0), when: 'pendant l\'année du Cochon'},
+  MJERRY: {ok: t => t < mayorEnd() && /^jerry/i.test(D.mayorName || ''), when: 'quand Jerry est maire'},
+  LUCK: {ok: () => false, when: 'seulement s\'il apparaît au hasard dans un donjon'}
+};
+const NPC_GATE = {
+  LIZ_NPC: EV.STONKS, DOUG_NPC: EV.CARNIVAL,
+  FEAR_MONGERER_NPC: {ok: t => { const d = sbDate(t); return d.month === 7 && d.day >= 26 || d.month === 8 && d.day <= 3; }, when: 'autour du Spooky Festival (fin d\'automne SkyBlock)'},
+  ORINGO_NPC: {ok: t => { const d = sbDate(t); return (d.month === 3 || d.month === 9) && d.day <= 3; }, when: 'pendant le Traveling Zoo'},
+  BAKER_NPC: {ok: t => inMonth(t, 11, 29, 31), when: 'pendant le Nouvel An SkyBlock'},
+  FEAST_BAKER_SCOTT_NPC: EV.GRANDF, LUKAS_THE_AQUARIST_NPC: EV.SEAL, AGNES_NPC: EV.WITCH, PIG_SHOP_NPC: EV.PIG,
+  TYASHOI_ALCHEMIST_NPC: EV.GSPOOK, VARGUL_NPC: EV.GSPOOK,
+  TOMIOKA_NPC: EV.LUCK, TRINITY_NPC: EV.LUCK, WINONA_NPC: EV.LUCK, DUNCAN_NPC: EV.LUCK
+};
+const NPC_REQ = {ULYN_NPC: 'faction Mage', MAGE_EMISSARY_NPC: 'faction Mage', AN_NPC: 'faction Barbare', BARBARIAN_EMISSARY_NPC: 'faction Barbare', FANN_NPC: 'Taming 10', BARTENDER_NPC: 'Slayer niveau 8 ou 9 du boss concerné'};
+const ITEM_GATE = {FIESTA_FLASK: EV.FIESTA, 'ATTRIBUTE_SHARD_FIESTA_FORTUNE-1': EV.FIESTA};
+const npcGate = r => r.t !== 'npc' ? null : ITEM_GATE[r.o] || NPC_GATE[r.npcid] || (r.isl === 'winter' ? EV.WORKSHOP : null);
+// Produits du bazar qui ne rentrent en jeu que pendant un événement : hors événement, il ne reste que les stocks des joueurs.
+const EVENT_ITEMS = {};
+for (const [ev, ids] of Object.entries({
+  FISH: 'SHARK_FIN ENCHANTED_SHARK_FIN GREAT_WHITE_SHARK_TOOTH GREAT_WHITE_TOOTH_MEAL NURSE_SHARK_TOOTH BLUE_SHARK_TOOTH TIGER_SHARK_TOOTH SHARK_BAIT SHARK_WATER_ORB',
+  DIANA: 'GRIFFIN_FEATHER BRAIDED_GRIFFIN_FEATHER MYTHOS_FRAGMENT DAEDALUS_STICK BRAIN_FOOD SHARD_MINOS_HUNTER SHARD_CRETAN_BULL SHARD_HARPY SHARD_MINOTAUR SHARD_SPHINX SHARD_KING_MINOS ENCHANTMENT_ULTIMATE_CHIMERA_1 ANCIENT_CLAW ENCHANTED_ANCIENT_CLAW FATEFUL_STINGER',
+  FIESTA: 'GLOSSY_GEMSTONE REFINED_MINERAL',
+  STONKS: 'GOLDEN_FRAGMENT FRESHLY_MINTED_COINS GOLDEN_BOUNTY AVARICIOUS_CHALICE STOCK_OF_STONKS',
+  SPOOKY: 'SPOOKY_SHARD ECTOPLASM BAT_FIREWORK HORSEMAN_CANDLE GREEN_CANDY PURPLE_CANDY PUMPKIN_GUTS WEREWOLF_SKIN',
+  GSPOOK: 'DARK_CANDY EXPIRED_PUMPKIN BLACK_WOOLEN_YARN SLEEPY_HOLLOW',
+  WORKSHOP: 'GLACIAL_FRAGMENT BLUE_ICE_HUNK ICE_HUNK WALNUT SHARD_SNOWFIN WHITE_GIFT GREEN_GIFT RED_GIFT SALT_CUBE RUSTY_ANCHOR TERRY_SNOWGLOBE FROZEN_BAUBLE WINTER_FRAGMENT WINTER_WATER_ORB ICE_BAIT',
+  JERRY: 'VOLCANIC_ROCK', PARTY: 'PARTY_GIFT', FEAST: 'FEAST_FLASK FEAST_BURGER CELESTIAL_MASON_JAR', GRANDF: 'ENCHANTMENT_FEAST_1',
+  SEAL: 'BOUNCY_BEACH_BALL GIANT_BOUNCY_BEACH_BALL ENCHANTMENT_TIDAL_1 GENERATOR_UPGRADE_STONE_FISHING_12 GENERATOR_UPGRADE_STONE_CLAY_12 SMALL_SEAL_PLUSHIE MEDIUM_SEAL_PLUSHIE LARGE_SEAL_PLUSHIE GIANT_SEAL_PLUSHIE',
+  WITCH: 'SMALL_WITCH_CAULDRON MEDIUM_WITCH_CAULDRON LARGE_WITCH_CAULDRON GIANT_WITCH_CAULDRON',
+  PIG: 'THE_ART_OF_WAR SMALL_PIG_EAR MEDIUM_PIG_EAR LARGE_PIG_EAR GIANT_PIG_EAR',
+  MJERRY: 'JERRY_BOX_GREEN JERRY_BOX_BLUE JERRY_BOX_PURPLE JERRY_BOX_GOLDEN JERRY_STONE'
+})) for (const id of ids.split(' ')) EVENT_ITEMS[id] = EV[ev];
+const gateOpen = g => !g || g.ok(Date.now()) && g.ok(Date.now() + horizon() * 36e5);
+const eventStop = ids => ids.some(id => !gateOpen(EVENT_ITEMS[id]));
 
 async function loadBazaar() {
   let bz, live = true;
@@ -298,19 +347,40 @@ const tax = () => (0.0125 - 0.00125 * S.flipper) * (D.taxMult || 1);
 // Quantité max d'un seul buy order : 71 680, ou 256 pour un item qui ne s'empile pas (livres enchantés)
 const ORDER_MAX = 71680, ORDER_MAX_UNSTACK = 256, NPC_SELL_DAY = 500e6;
 const orderMax = id => id.startsWith('ENCHANTMENT_') || (D.items[id] || {}).unstackable ? ORDER_MAX_UNSTACK : ORDER_MAX;
+const GEAR = /^(HELMET|CHESTPLATE|LEGGINGS|BOOTS|SWORD|BOW|AXE|PICKAXE|HOE|SPADE|WAND|FISHING_ROD|ACCESSORY|NECKLACE|CLOAK|BELT|GLOVES|BRACELET)$/;
+const MAX_HAND = {actif: 0.5, nuit: 1, long: 1}; // heures de clics au plus par cycle
+const MIN_PH = 50e3, MAX_RISK = 70; // en dessous de ce profit/h ou au-dessus de ce risque, le flip n'est pas affiché
 // durée max d'un cycle complet (achat, fabrication et vente) selon le rythme choisi, en heures
 const HORIZON = {actif: 1, nuit: 10, long: 48}, HORIZON_TXT = {actif: 'actif (1 h)', nuit: 'nuit (10 h)', long: 'long (1 à 2 jours)'};
 if (!HORIZON[S.mode]) S.mode = 'actif';
 const horizon = () => HORIZON[S.mode];
+/* Débit hebdomadaire sans les pics : un événement ou un seul gros joueur peut faire la moitié du volume de la semaine
+   en quelques heures. Une hausse de plus de 10 % du volume entre deux photos, 5 fois la variation habituelle, n'est pas comptée. */
+const BURST = {of: null, c: {}};
+function burst(id) {
+  if (BURST.of !== D.hist) { BURST.of = D.hist; BURST.c = {}; }
+  if (id in BURST.c) return BURST.c[id];
+  const rows = ((D.hist && D.hist.p[id]) || []).filter(Boolean);
+  const one = k => {
+    if (rows.length < 12) return 0;
+    const d = rows.slice(1).map((x, i) => x[k] - rows[i][k]), typ = median(d.map(Math.abs)), last = rows[rows.length - 1][k];
+    return d.filter(x => x > 0.1 * last && x > 5 * typ).reduce((t, x) => t + x, 0);
+  };
+  return BURST.c[id] = [one(2), one(3)];
+}
+function flows(id) {
+  const q = D.bz[id].quick_status, [b, s] = burst(id);
+  return {buyW: Math.max(q.buyMovingWeek - b, q.buyMovingWeek * 0.05), sellW: Math.max(q.sellMovingWeek - s, q.sellMovingWeek * 0.05)};
+}
 function book(id) {
   const p = D.bz[id]; if (!p) return null;
-  const q = p.quick_status, ss = p.sell_summary, bs = p.buy_summary;
+  const w = flows(id), ss = p.sell_summary, bs = p.buy_summary;
   const bid = ss[0]?.pricePerUnit || 0, ask = bs[0]?.pricePerUnit || 0;
   // ordres qui se battent pour la première place : à 0,5 % du meilleur prix (au moins un cran de 0,1)
   const near = (arr, top, key) => arr.filter(o => Math.abs(o.pricePerUnit - top) <= Math.max(top * 0.005, 0.11)).reduce((s, o) => s + o[key], 0);
   const h = histOf(id);
   const t = track[id], mins = t ? (Date.now() - t.t0) / 6e4 : 0;
-  return {id, bid, ask, sellH: q.sellMovingWeek / 168, buyH: q.buyMovingWeek / 168, compB: near(ss, bid, 'orders'), compS: near(bs, ask, 'orders'), volB: near(ss, bid, 'amount'), volS: near(bs, ask, 'amount'),
+  return {id, bid, ask, sellH: w.sellW / 168, buyH: w.buyW / 168, compB: near(ss, bid, 'orders'), compS: near(bs, ask, 'orders'), volB: near(ss, bid, 'amount'), volS: near(bs, ask, 'amount'),
     topAskAmt: bs[0]?.amount || 0, ask2: bs[1]?.pricePerUnit || 0, topBidAmt: ss[0]?.amount || 0, bid2: ss[1]?.pricePerUnit || 0,
     ss, bs, h, uc: mins >= 3 ? t.ch / mins : null, mins};
 }
@@ -327,7 +397,8 @@ function histOf(id) {
   const cv = mean ? Math.sqrt(bids.reduce((s, x) => s + (x - mean) ** 2, 0) / bids.length) / mean : 0;
   return {mb, ma, cv, n: pts.length, src: 'photos du site', days: (D.hist.t[D.hist.t.length - 1] - D.hist.t[0]) / 86400};
 }
-const share = comp => clamp(1 / (1 + 0.5 * comp), 0.04, 1);
+// jamais plus de la moitié du flux : même seul en tête, un autre joueur repasse devant plus d'une fois sur deux entre deux photos
+const share = comp => clamp(1 / (1 + 0.5 * comp), 0.04, 0.5);
 /* --- Remplissage d'un order ---
    Le bazar sert d'abord le meilleur prix : tant que d'autres ordres te repassent devant, leur quantité part avant la tienne.
    Un délai est une liste de contraintes [attente fixe en h, débit en items/h] ; remplir Q items prend le max de attente + Q / débit.
@@ -345,7 +416,6 @@ function maxQ(cycle, hi, h) {
   return lo;
 }
 const planWait = plan => plan.reduce((t, [w]) => Math.max(t, w), 0);
-const volAbove = (b, p) => b.ss.filter(o => o.pricePerUnit >= p).reduce((s, o) => s + o.amount, 0);
 
 /* Creux : buy orders tombés plus de 25 % sous leur bas habituel alors que la vente tient. Les autres remontent leurs ordres
    (hausse médiane de 40 % à la photo suivante sur l'historique du site) : on compte ce coût-là, pas le prix du creux. */
@@ -385,21 +455,27 @@ function bazaarFlips(out) {
   for (const id in D.bz) {
     const b = book(id);
     if (!b || !b.bid || !b.ask || b.ask - b.bid < 0.3) continue;
-    // prix gonflés (manipulation) : achat visé à la médiane 7 j, vente comptée à la médiane 7 j
-    const manipB = !!(b.h && b.h.mb && b.bid > b.h.mb * 1.15 && b.h.mb + 0.1 < b.ask);
+    if (eventStop([id])) continue;
+    // buy orders effondrés : le prix remonte avant que l'order se remplisse
+    if (b.h && b.h.mb && b.bid < 0.3 * b.h.mb) continue;
+    // vente gonflée (manipulation) : comptée à la médiane 7 j
     const inflS = !!(b.h && b.h.hi && b.ask > b.h.hi * 1.05);
-    const hole = holeP(b), buyP = manipB ? b.h.mb + 0.1 : hole || b.bid + 0.1;
+    const hole = holeP(b), buyP = hole || b.bid + 0.1;
     const sellP = inflS ? Math.max(b.h.ma, buyP + 0.2) : b.ask - 0.1;
-    const unit = sellP * (1 - T) - buyP;
+    const unitNow = sellP * (1 - T) - buyP;
+    // Les autres joueurs resserrent vite un écart plus large que d'habitude : on compte 3/4 de l'écart médian sur 7 j et 1/4 de
+    // l'actuel. Rejoué sur les photos du site, le profit obtenu fait alors 0,98 (actif) et 1,03 (nuit) fois le profit affiché.
+    const typ = b.h && b.h.mb && !hole && !inflS ? Math.max(0, b.h.ma * (1 - T) / b.h.mb - 1) * buyP : unitNow;
+    const unit = 0.25 * unitNow + 0.75 * Math.min(unitNow, typ);
     if (unit <= 0) continue;
     if (b.sellH <= 0 || b.buyH <= 0) continue;
-    const pB = manipB ? fillPlan(b.sellH * 0.15, 0, volAbove(b, buyP)) : fillPlan(b.sellH, b.compB, b.volB);
+    const pB = fillPlan(b.sellH, b.compB, b.volB);
     const pS = fillPlan(b.buyH * (inflS ? 0.5 : 1), b.compS, b.volS);
     // quantité dont l'achat puis la vente tiennent ensemble dans l'horizon ; rien si la file devant toi le dépasse déjà
     const Q = maxQ(q => fillT(pB, q) + fillT(pS, q), Math.min(orderMax(id), cap / buyP, fillQ(pB, H), fillQ(pS, H)), H);
     if (Q < 1) continue;
     const tB = fillT(pB, Q), tS = fillT(pS, Q);
-    const cyc = Q * unit, ph = cyc / Math.max(tB, tS, 1 / 6);
+    const cyc = Q * unit, ph = cyc / Math.max(tB + tS, 1 / 6);
     const mg = unit / buyP;
     const {risk: r0, R} = bookRisks(b, 'both');
     let risk = r0;
@@ -415,9 +491,9 @@ function bazaarFlips(out) {
     if (mg < 0.03) diff++;
     if (risk >= 40) diff++;
     if (hole) { risk += 15; R.push(['warn', holeTxt(b)]); }
-    if (manipB) R.push(['warn', 'Buy orders gonflés à ' + price(b.bid) + ' (médiane 7 j ' + price(b.h.mb) + ') : le calcul suppose un buy order à la médiane, sans suivre le prix (remplissage plus lent).']);
+    if (unit < unitNow * 0.9) R.push(['warn', 'Écart plus large que d\'habitude (' + fmt(unitNow) + ' par item en ce moment) : il va se resserrer, le profit retenu est ' + fmt(unit) + '.']);
     if (inflS) R.push(['warn', 'Sell offers gonflés à ' + price(b.ask) + ' (au-dessus du haut habituel ' + price(b.h.hi) + ') : le profit est compté sur la médiane, ' + price(b.h.ma) + '.']);
-    out.push(mk({type: 'bz', id, neu: bz2neu(id), Q, buyP, sellP, hole, manipB, inflS, unit, tB, tS, cyc, ph, mg, cap: Q * buyP, risk, R, diff, b, wait: Math.max(planWait(pB), planWait(pS))}));
+    out.push(mk({type: 'bz', id, neu: bz2neu(id), Q, buyP, sellP, hole, inflS, unit, unitNow, tB, tS, cyc, ph, mg, cap: Q * buyP, risk, R, diff, b, wait: Math.max(planWait(pB), planWait(pS))}));
   }
 }
 
@@ -426,16 +502,16 @@ const orderPlan = (flow, comp, vol) => flow > 0 ? fillPlan(flow, comp, vol) : [[
 
 /* --- Coût d'acquisition d'un ingrédient (récursif) --- */
 function acquire(neu, depth, seen) {
+  if (seen.has(neu)) return null; // un item ne peut pas servir à se fabriquer lui-même (bloc puis lingot)
   if (neu === 'SKYBLOCK_COIN') return {u: 1, how: 'coins', rate: Infinity, plan: []};
   const bzid = neu2bz[neu];
   if (bzid) {
     const b = book(bzid);
     if (b && b.bid && b.ask) {
       if (S.buyMode === 'insta') return {u: b.ask, how: 'insta', id: bzid, rate: b.buyH > 0 ? Infinity : 0, plan: b.buyH > 0 ? [] : [[Infinity, 1]], b};
-      // prix d'achat gonflé (manipulation) : on ne suit pas, on vise la médiane 7 jours, remplissage plus lent
-      if (b.h && b.h.mb && b.bid > b.h.mb * 1.15 && b.h.mb + 0.1 < b.ask)
-        return {u: b.h.mb + 0.1, how: 'order', manip: true, cur: b.bid + 0.1, id: bzid, rate: b.sellH * 0.15, plan: orderPlan(b.sellH * 0.15, 0, volAbove(b, b.h.mb + 0.1)), b};
-      return {u: holeP(b) || b.bid + 0.1, hole: holeP(b), at: b.bid + 0.1, how: 'order', id: bzid, rate: b.sellH * share(b.compB), plan: orderPlan(b.sellH, b.compB, b.volB), b};
+      // payé au moins la médiane 7 j : un prix plus bas que d'habitude remonte avant que toute la quantité soit remplie
+      const at = b.bid + 0.1, u = Math.max(at, (b.h && b.h.mb) || 0);
+      return {u, at, low: u > at * 1.02, how: 'order', id: bzid, rate: b.sellH * share(b.compB), plan: orderPlan(b.sellH, b.compB, b.volB), b};
     }
   }
   if (depth > 0) {
@@ -478,6 +554,9 @@ function maxCrafts(parts) {
   return Math.min(...Object.keys(need).map(i => Math.floor(lim[i] / need[i] + 1e-9)));
 }
 
+// items manipulés par craft, crafts intermédiaires compris
+const handled = parts => parts.reduce((t, p) => t + (p.a.how === 'coins' ? 0 : p.q + (p.a.how === 'craft' ? handled(p.a.parts) * p.q / p.a.r.n : 0)), 0);
+
 /* --- Valeur de vente d'un produit --- */
 function saleOptions(neu) {
   const T = tax(), opts = [];
@@ -485,12 +564,17 @@ function saleOptions(neu) {
   if (bzid) {
     const b = book(bzid);
     if (b && b.ask) {
-      // prix de vente gonflé au-dessus de son 90e centile 7 j : on compte la médiane, plus réaliste
-      const infl = b.h && b.h.hi && b.ask > b.h.hi * 1.05;
-      const g = infl ? Math.max(b.h.ma, b.bid) : b.ask - 0.1;
-      opts.push({how: 'offer', gross: g, net: g * (1 - T), plan: orderPlan(b.buyH * (infl ? 0.5 : 1), b.compS, b.volS), b, infl});
+      // jamais plus que la médiane 7 j : un prix plus haut que d'habitude retombe avant que tout soit vendu
+      const top = b.ask - 0.1, g = b.h && b.h.ma ? Math.min(top, b.h.ma) : top, infl = g < top * 0.98;
+      // plus de 5 fois le prix des buy orders : personne n'achète vraiment à ce prix
+      if (!b.bid || g <= b.bid * 5) opts.push({how: 'offer', gross: g, net: g * (1 - T), plan: orderPlan(b.buyH, b.compS, b.volS), b, infl});
     }
-    if (b && b.bid) opts.push({how: 'insta', gross: b.bid, net: b.bid * (1 - T), plan: [], b});
+    if (b && b.bid) {
+      // vente instantanée : seulement les buy orders à 3 % du meilleur, au prix moyen qu'ils paient vraiment
+      const L = b.ss.filter(o => o.pricePerUnit >= b.bid * 0.97), max = L.reduce((t, o) => t + o.amount, 0);
+      const avg = L.reduce((t, o) => t + o.amount * o.pricePerUnit, 0) / max, g = b.h && b.h.mb ? Math.min(avg, b.h.mb) : avg;
+      opts.push({how: 'insta', gross: g, net: g * (1 - T), plan: [], b, max});
+    }
   }
   const name = nameOf(neu), ah = D.ah && D.ah[name];
   if (ah && isFinite(ah.p)) {
@@ -522,9 +606,12 @@ function craftFlips(out) {
     if (r.t === 'npc' && !Object.keys(r.i).includes('SKYBLOCK_COIN') && !Object.keys(r.i).every(i => neu2bz[i])) continue;
     if (r.t === 'npc' && (r.isl === 'rift' || /BINGO/.test(r.npcid || ''))) continue;
     const gate = npcGate(r);
-    if (gate && !gate.ok()) continue; // PNJ absent en ce moment
+    if (!gateOpen(gate)) continue; // PNJ absent maintenant ou avant la fin du flip
+    if (eventStop([r.o, ...Object.keys(r.i)].map(i => neu2bz[i] || i))) continue;
     const c = recipeCost(r, 2, new Set([r.o]));
     if (!c || !c.u) continue;
+    // détour inutile : fabriquer des blocs quand le même item se fabrique directement avec la matière de base
+    if (c.parts.some(p => p.a.how === 'craft' && p.a.parts.length === 1 && (RBY[r.o] || []).some(x => x.t === r.t && x.i[p.a.parts[0].id]))) continue;
     const opts = saleOptions(r.o);
     if (!opts.length) continue;
     // meilleure sortie "patiente" (sell offer / AH / PNJ) parmi celles qui se vendent dans l'horizon
@@ -540,22 +627,26 @@ function craftFlips(out) {
     const durH = forgeH(r), batches = r.t === 'forge' ? Math.floor(H / Math.max(durH, 1e-3)) : 0;
     const flow = Math.min(fillQ(c.plan, H), fillQ(patient.plan, H), r.t === 'forge' ? S.forge * r.n * batches : Infinity);
     const buyCap = maxCrafts(c.parts) * r.n;
-    const free = Math.min(cap / c.u, flow, patient.how === 'ah' ? 14 : patient.how === 'npc' ? NPC_SELL_DAY / patient.gross : Infinity, npcCap);
+    const free = Math.min(cap / c.u, flow, patient.how === 'ah' ? 14 : patient.how === 'npc' ? NPC_SELL_DAY / patient.gross : patient.how === 'insta' ? patient.max : Infinity, npcCap);
     // temps de manipulation : crafts, combinaisons à l'enclume, achats PNJ, mises en vente AH
+    const nItems = handled(c.parts);
+    const single = GEAR.test((D.items[neu2bz[r.o] || r.o] || {}).category || '') || (D.items[neu2bz[r.o] || r.o] || {}).unstackable;
     const times = q => {
       const nCr = Math.ceil(q / r.n);
       const tIn = c.plan.length ? fillT(c.plan, q) : 0.05, tOut = patient.plan.length ? fillT(patient.plan, q) : 0.02;
       const tF = r.t === 'forge' ? Math.ceil(q / r.n / S.forge) * durH : 0;
-      const tHand = (r.t === 'craft' ? nCr * 2 : r.t === 'anvil' ? q * 5 : r.t === 'npc' ? Math.ceil(q / 64) * 3 : 0) / 3600 + (patient.how === 'ah' ? q * 15 / 3600 : 0);
+      // l'inventaire limite chaque voyage à 35 cases : environ 25 s par aller-retour bazar, craft et vente
+      const trips = r.t === 'craft' ? nCr * nItems / 2240 + (single ? q / 35 : 0) : 0;
+      const tHand = (trips * 25 + (r.t === 'craft' ? nCr * 2 : r.t === 'anvil' ? q * 5 : r.t === 'npc' ? Math.ceil(q / 64) * 3 : 0)) / 3600 + (patient.how === 'ah' ? q * 15 / 3600 : 0);
       return {tIn, tF, tHand, tOut, tCycle: tIn + tF + tHand + tOut};
     };
     // achat, fabrication et vente tiennent ensemble dans l'horizon
-    const Q = maxQ(q => times(q).tCycle, Math.min(free, buyCap), H);
+    const Q = maxQ(q => { const t = times(q); return t.tHand > MAX_HAND[S.mode] ? Infinity : t.tCycle; }, Math.min(free, buyCap), H);
     if (Q < 1) continue;
     const {tIn, tF, tHand, tOut, tCycle} = times(Q);
     const cyc = Q * unit;
-    // forge : achat, attente et vente s'enchaînent ; sinon on revend au fil de l'eau pendant que les achats rentrent
-    const ph = cyc / Math.max(r.t === 'forge' ? tCycle : Math.max(tIn, tOut) + tHand, 1 / 6);
+    // achat, fabrication et vente s'enchaînent
+    const ph = cyc / Math.max(tCycle, 1 / 6);
     // la forge tourne sans toi : pour le score, l'attente ne compte qu'à 25 %
     const phScore = r.t === 'forge' ? cyc / Math.max(tIn + tOut + tHand + tF * 0.25, 1 / 6) : ph;
     const perSlotDay = r.t === 'forge' ? unit * r.n / Math.max(durH, 1e-3) * 24 : 0;
@@ -565,13 +656,13 @@ function craftFlips(out) {
     queueRisk(R, planWait(patient.plan), 'vente');
     for (const p of c.parts) if (p.a.b) {
       queueRisk(R, planWait(p.a.plan), 'achat', nameOf(p.id));
-      if (p.a.hole) { risk += 15; R.push(['warn', nameOf(p.id) + ' : ' + holeTxt(p.a.b)]); }
       const h = p.a.b.h;
-      if (p.a.manip) { risk += 10; R.push(['warn', nameOf(p.id) + ' : buy orders gonflés à ' + price(p.a.b.bid) + ' (médiane 7 j ' + price(h.mb) + ', possible manipulation). Le calcul suppose que tu places ton order vers la médiane sans suivre : remplissage plus lent.']); }
-      else if (h && h.mb && p.a.b.bid > h.mb * 1.3) { risk += 15; R.push(['warn', nameOf(p.id) + ' coûte ' + pct(p.a.b.bid / h.mb - 1) + ' de plus que sa médiane 7 j.']); }
+      if (p.a.low) R.push(['warn', nameOf(p.id) + ' est moins cher que d\'habitude (' + price(p.a.b.bid) + ', médiane 7 j ' + price(h.mb) + ') : le coût est compté à la médiane, car le prix remonte souvent avant que l\'order soit rempli.']);
+      if (h && h.mb && p.a.b.bid > h.mb * 1.3) { risk += 15; R.push(['warn', nameOf(p.id) + ' coûte ' + pct(p.a.b.bid / h.mb - 1) + ' de plus que sa médiane 7 j.']); }
+      if (h && h.trend && h.trend < 0.6) { risk += 10; R.push(['warn', nameOf(p.id) + ' : volume en baisse de ' + pct(1 - h.trend) + ' sur la semaine, l\'order se remplira plus lentement.']); }
       if (p.a.how === 'order' && p.a.rate < (p.q / r.n) * 2) { risk += 10; R.push(['warn', nameOf(p.id) + ' se remplit lentement (' + fmt(p.a.b.sellH) + ' ventes instantanées / h).']); }
     }
-    if (patient.infl) R.push(['warn', 'Prix de vente actuel gonflé (' + price(patient.b.ask) + ') : le calcul retient la médiane 7 j, ' + price(patient.gross) + '.']);
+    if (patient.infl) R.push(['warn', 'Prix de vente plus haut que d\'habitude (' + price(patient.b.ask) + ') : le calcul retient la médiane 7 j, ' + price(patient.gross) + '.']);
     if (patient.how === 'ah') {
       const a = patient.ah;
       if (a.n <= 2) { risk += 20; R.push(['warn', 'Seulement ' + a.n + ' BIN en vente : marché étroit, prix peu fiable.']); }
@@ -595,12 +686,13 @@ function craftFlips(out) {
     if (tIn > H * 1.5) diff++;
     if (r.t === 'npc') {
       if (npcCap < Infinity) R.push(['warn', 'Limite PNJ : ' + nf0.format(npcCap) + ' achats par jour pour cet item' + (D.spree ? ', x10 grâce à Shopping Spree' : '') + ' (remise à zéro à 1 h du matin, heure de Paris).']);
-if (gate) R.push(['warn', 'PNJ temporaire : ' + (r.npc || 'il') + ' vend cet item seulement ' + gate.when + '. C\'est le cas en ce moment.']);
+      if (NPC_REQ[r.npcid]) R.push(['warn', 'Accès au PNJ : ' + NPC_REQ[r.npcid] + '.']);
+      if (gate) R.push(['warn', 'PNJ temporaire : ' + (r.npc || 'il') + ' vend cet item seulement ' + gate.when + '. C\'est le cas en ce moment.']);
       if (!coinOnly) R.push(['', 'Payé en items, pas en coins : pas de limite de stock journalière connue.']);
     }
-    if (insta && unit > 0) {
+    if (insta && unit > 0 && patient.how !== 'npc') {
       const instaUnit = insta.net - c.u;
-      R.push([instaUnit > 0 ? 'gain' : 'warn', instaUnit > 0 ? 'Même en vente instantanée tu gagnes ' + fmt(instaUnit) + ' / item : sortie de secours sûre.' : 'En vente instantanée tu perdrais ' + fmt(-instaUnit) + ' / item : ne vends qu\'en sell offer.']);
+      R.push([instaUnit > 0 ? 'gain' : 'warn', instaUnit > 0 ? 'Même en vente instantanée tu gagnes ' + fmt(instaUnit) + ' / item : sortie de secours sûre.' : 'En vente instantanée tu perdrais ' + fmt(-instaUnit) + ' / item : passe par ' + HOW[patient.how] + '.']);
       if (instaUnit <= 0) risk += 5;
     }
     out.push(mk({type: r.t, r, neu: r.o, Q, unit, cost: c.u, c, patient, insta, tIn, tOut, tF, cyc, ph, mg, cap: Q * c.u, risk, R, diff: Math.min(diff, 5), req: r.req, rs, tHand, tCycle, phScore, perSlotDay, compIn: orderComp(c.parts), wait: Math.max(planWait(c.plan), planWait(patient.plan)), capped: free >= buyCap + r.n}));
@@ -627,9 +719,10 @@ function compute() {
   if (!D.bz || !D.rec) return;
   RBY = {};
   for (const r of D.rec.recipes) (RBY[r.o] || (RBY[r.o] = [])).push(r);
-  const out = [];
+  let out = [];
   bazaarFlips(out);
   craftFlips(out);
+  out = out.filter(f => f.ph >= MIN_PH && f.risk < MAX_RISK);
   // Ce que montrent les sites de flips : classement naïf par profit par item / par craft et par profit x volume.
   const liquid = out.filter(f => f.type === 'bz' ? f.b.buyH * 168 >= 500 : true);
   const mark = (arr, key, n) => arr.slice().sort((a, b) => key(b) - key(a)).slice(0, n).forEach(f => { f.listed = true; });
@@ -645,7 +738,9 @@ function compute() {
     if (f.rs === false) sc *= 0.3;
     f.score = sc;
   }
-  FLIPS = out.filter(f => isFinite(f.score) && f.score > 0);
+  // une seule ligne par item et par type : la meilleure recette
+  const done = new Set();
+  FLIPS = out.filter(f => isFinite(f.score) && f.score > 0).sort((a, b) => b.score - a.score).filter(f => { const k = f.type + f.neu; return !done.has(k) && done.add(k); });
   // rythme long : flips à la journée, plus les forges trop longues pour une nuit qu'ils ne couvrent pas
   DAY = S.mode === 'long' ? PEPITES.compute(dayCtx()) : [];
   if (S.mode === 'long') {
@@ -656,17 +751,18 @@ function compute() {
 }
 
 /* ====================== Explications détaillées ====================== */
-const TYPE = {bz: 'Flip d\'orders bazar', craft: 'Craft', forge: 'Forge', npc: 'Achat PNJ', anvil: 'Enclume'};
+const TYPE = {bz: 'Flip d\'orders bazar', craft: 'Craft', forge: 'Forge', npc: 'Achat au PNJ', anvil: 'Livres (enclume)'};
 const HOW = {offer: 'sell offer au bazar', insta: 'vente instantanée au bazar', ah: 'BIN à l\'Hôtel des ventes', npc: 'vente au PNJ'};
 function explain(f) {
   const T = tax(), steps = [], dos = [], donts = [], rows = [];
   if (f.type === 'bz') {
     const b = f.b, beB = f.sellP * (1 - T) - 0.1, beS = (f.buyP + 0.1) / (1 - T);
-    steps.push('Ouvre le bazar sur <b>' + esc(f.name) + '</b> et place un <b>buy order de ' + nf0.format(f.Q) + '</b> à <b>' + price(f.hole ? b.bid + 0.1 : f.buyP) + '</b>' + (f.manipB ? ', la médiane 7 j. Ne suis pas le meilleur ordre actuel à ' + price(b.bid) + ', gonflé par une manipulation.' : ' (0,1 au-dessus du meilleur ordre actuel à ' + price(b.bid) + ').'));
+    steps.push('Ouvre le bazar sur <b>' + esc(f.name) + '</b> et place un <b>buy order de ' + nf0.format(f.Q) + '</b> à <b>' + price(f.hole ? b.bid + 0.1 : f.buyP) + '</b>' + ' (0,1 au-dessus du meilleur ordre actuel à ' + price(b.bid) + ').');
     steps.push('Remplissage estimé : <b>' + fmtT(f.tB) + '</b>. Le flux de ventes instantanées est de ' + fmt(b.sellH) + ' / h et ' + b.compB + ' ordre(s) se battent déjà autour de ce prix, pour ' + nf0.format(b.volB) + ' items. Si l\'order n\'a pas bougé au bout de ce délai, annule-le et passe à un autre flip.');
     steps.push('Dès que des items arrivent, mets-les en <b>sell offer à ' + price(f.inflS ? b.ask - 0.1 : f.sellP) + '</b> (0,1 sous le meilleur à ' + price(b.ask) + '), sans attendre que tout l\'order soit rempli. Vente estimée : <b>' + fmtT(f.tS) + '</b>.' + (f.inflS ? ' Le profit affiché suppose que le prix retombe à sa médiane (' + price(f.sellP) + ').' : ''));
     steps.push('Quand tu es undercut, replace-toi tant que tu restes dans la zone rentable : buy order jusqu\'à <b>' + price(beB) + '</b> max, sell offer jusqu\'à <b>' + price(beS) + '</b> min.');
     dos.push('Vérifie l\'order toutes les ' + (b.uc != null && b.uc > 1 ? '2 à 3 minutes, la concurrence est active' : (S.mode !== 'actif' ? 'heures : ce flip tient bien sur la durée' : '10 à 15 minutes')) + '.');
+    if (S.mode === 'nuit') dos.push('Place l\'achat le soir et la vente au réveil : une seule des deux attentes peut tourner pendant que tu dors.');
     if (f.Q >= 20000) dos.push('Coupe en 2 ou 3 orders : si le prix bouge tu n\'as pas tout bloqué au même prix.');
     if (b.h) dos.push('Repère (' + b.h.src + ') : médiane 7 j ' + price(b.h.mb) + ' en buy order, ' + price(b.h.ma) + ' en sell offer. Si le prix s\'en éloigne fortement pendant ton flip, coupe.');
     donts.push('N\'achète pas en instantané (' + price(b.ask) + ') et ne vends pas en instantané (' + price(b.bid) + ') : tout l\'écart part.');
@@ -674,7 +770,7 @@ function explain(f) {
     if (b.uc != null && b.uc > 2) donts.push('Ne le laisse pas tourner la nuit : tu seras undercut dans la minute.');
     if (f.mg < 0.02) donts.push('Marge fine : une seule baisse de prix efface le profit.');
     if (f.buyP < 10) donts.push('Item très bon marché : plus de 3 buy orders d\'affilée peut déclencher le cooldown anti-spam du bazar.');
-    rows.push(['Prix d\'achat (buy order)', price(f.buyP)], ['Prix de vente (sell offer)', price(f.sellP)], ['Taxe bazar', new Intl.NumberFormat('fr-FR', {maximumFractionDigits: 3}).format(T * 100) + ' %'], ['Profit net par item', fmt(f.unit)],
+    rows.push(['Prix d\'achat (buy order)', price(f.buyP)], ['Prix de vente (sell offer)', price(f.sellP)], ['Taxe bazar', new Intl.NumberFormat('fr-FR', {maximumFractionDigits: 3}).format(T * 100) + ' %'], ['Profit net aux prix actuels', fmt(f.unitNow)], ['Profit net retenu par item', fmt(f.unit)],
       ['Quantité conseillée', nf0.format(f.Q)], ['Capital engagé', fmt(f.cap)], ['Ventes instantanées / sem.', fmt(b.sellH * 168)], ['Achats instantanés / sem.', fmt(b.buyH * 168)],
       ['Ordres au meilleur prix (achat / vente)', b.compB + ' / ' + b.compS], ['Quantité en concurrence (achat / vente)', fmt(b.volB) + ' / ' + fmt(b.volS)], ['Undercuts mesurés', b.uc == null ? 'mesure en cours (' + Math.round(b.mins) + ' min)' : nf1.format(b.uc) + ' / min']);
   } else {
@@ -683,27 +779,27 @@ function explain(f) {
     const buyLines = c.parts.map(p => {
       const q = p.q * nOut, n = esc(nameOf(p.id)), a = p.a;
       if (a.how === 'coins') return fmt(q) + ' coins';
-      if (a.how === 'order' && a.manip) return '<b>' + nf0.format(q) + ' × ' + n + '</b> en buy order à <b>' + price(a.u) + '</b>, la médiane 7 j. Ne suis pas le prix actuel de ' + price(a.cur) + ', gonflé par une manipulation (≈ ' + fmtT(fillT(a.plan, q)) + ', remplissage incertain)';
-      if (a.how === 'order') return '<b>' + nf0.format(q) + ' × ' + n + '</b> en buy order à ' + price(a.at) + (a.hole ? ' (compté à ' + price(a.u) + ', le prix devrait remonter)' : '') + ' (≈ ' + fmtT(fillT(a.plan, q)) + ')';
+      if (a.how === 'order') return '<b>' + nf0.format(q) + ' × ' + n + '</b> en buy order à ' + price(a.at) + (a.low ? ' (compté à ' + price(a.u) + ', sa médiane)' : '') + ' (≈ ' + fmtT(fillT(a.plan, q)) + ')';
       if (a.how === 'insta') return '<b>' + nf0.format(q) + ' × ' + n + '</b> en achat instantané à ' + price(a.u);
       if (a.how === 'ah') return '<b>' + nf0.format(q) + ' × ' + n + '</b> à l\'AH, BIN vers ' + fmt(a.u);
       return '<b>' + nf0.format(q) + ' × ' + n + '</b> à crafter toi-même (' + a.parts.map(x => nf0.format(x.q * q / a.r.n) + ' × ' + esc(nameOf(x.id))).join(', ') + ')';
     });
     if (f.type === 'npc') steps.push('Va voir <b>' + esc(r.npc || 'le PNJ') + '</b> et achète ' + nf0.format(f.Q) + ' × ' + esc(f.name) + ' contre : ' + buyLines.join(' ; ') + '.');
     else steps.push('Achète : ' + buyLines.join(' ; ') + '.');
-    if (f.type === 'craft') steps.push('Crafte ' + nf0.format(nOut) + ' fois (table de craft ou <b>Quick Craft</b> du menu /craft). Chaque craft donne ' + r.n + ' item(s).');
+    if (f.type === 'craft') steps.push('Crafte ' + nf0.format(nOut) + ' fois (le <b>Supercraft</b>, bien plus rapide, demande le rang VIP). Chaque craft donne ' + r.n + ' item(s).');
     if (f.type === 'forge') steps.push('Lance la <b>Forge</b> (Dwarven Mines) : ' + nOut + ' forge(s) de <b>' + fmtT(forgeH(r)) + '</b> chacune sur ' + S.forge + ' emplacement(s), soit <b>' + fmtT(f.tF) + '</b> d\'attente au total (moins avec Quick Forge du HotM). Le profit/h compte cette attente.');
-    if (f.type === 'anvil') steps.push('À l\'enclume, combine les livres deux par deux : ' + nf0.format(f.Q) + ' combinaison(s). Prévois les niveaux d\'XP nécessaires.');
+    if (f.type === 'anvil') steps.push('À l\'enclume, combine les livres deux par deux : ' + nf0.format(f.Q) + ' combinaison(s), sans coût en coins ni en niveaux.');
     const p = f.patient;
-    if (p.how === 'offer') steps.push('Vends en <b>sell offer à ' + price(p.infl ? p.b.ask - 0.1 : p.gross) + '</b> (≈ ' + fmtT(f.tOut) + ')' + (p.infl ? '. Le profit est calculé sur la médiane (' + price(p.gross) + ') au cas où le prix retombe' : '') + '.');
+    if (p.how === 'offer') steps.push('Vends en <b>sell offer à ' + price(p.infl ? p.b.ask - 0.1 : p.gross) + '</b> (≈ ' + fmtT(f.tOut) + ')' + (p.infl ? '. Le profit est calculé sur la médiane (' + price(p.gross) + '), car le prix retombe souvent' : '') + '.');
     if (p.how === 'ah') steps.push('Liste en <b>BIN à ' + price(p.gross) + '</b> (1 coin sous le plus bas à ' + price(p.ah.p) + '). Frais de mise en vente ' + pct(p.list) + (p.claim ? ', taxe de retrait ' + fmt(p.claim) : '') + '. 14 emplacements d\'enchères max.');
     if (p.how === 'npc') steps.push('Vends au PNJ (' + price(p.gross) + ' l\'unité), aucune attente.');
+    if (p.how === 'insta') steps.push('Vends en <b>vente instantanée</b>, vers ' + price(p.gross) + ' l\'unité en moyenne (' + nf0.format(p.max) + ' demandés à ce prix).');
+    if (S.mode === 'nuit') dos.push('Place les achats le soir, puis fabrique et mets en vente au réveil : une seule des deux attentes peut tourner pendant que tu dors.');
     if (f.capped) dos.push('Quantité limitée par le maximum achetable d\'un ingrédient en une fois (' + nf0.format(ORDER_MAX) + ' par buy order, ' + ORDER_MAX_UNSTACK + ' pour les livres et items non empilables, ou le stock à l\'AH). Refais un cycle une fois celui-ci vendu.');
     if (S.buyMode === 'order') dos.push('Place d\'abord l\'ordre de l\'ingrédient le plus lent, puis les autres.');
-    if (c.parts.some(x => x.a.manip)) dos.push('Ingrédient manipulé : garde ton buy order bas et patiente, ou attends que le prix revienne. Ne paie pas le prix gonflé.');
     if (p.how === 'ah' && p.ah.n > 5) dos.push('Vérifie le plus bas BIN juste avant de lister : ' + p.ah.n + ' autres vendeurs sont présents.');
     if (f.type === 'forge') dos.push('La forge tourne sans toi : ' + fmt(f.perSlotDay) + ' de profit par emplacement et par jour si tu la relances dès qu\'elle finit. Pour le score, l\'attente ne compte qu\'à 25 %.');
-    if (f.insta) { const iu = f.insta.net - f.cost; if (iu > 0) dos.push('Sortie rapide possible en vente instantanée (' + fmt(iu) + ' / item).'); else donts.push('Ne vends pas en instantané : perte de ' + fmt(-iu) + ' / item.'); }
+    if (f.insta && p.how !== 'insta') { const iu = f.insta.net - f.cost; if (iu > 0) dos.push('Sortie rapide possible en vente instantanée (' + fmt(iu) + ' / item).'); else donts.push('Ne vends pas en instantané au bazar : perte de ' + fmt(-iu) + ' / item.'); }
     const instaCost = c.parts.reduce((s, x) => s + (x.a.b ? x.a.b.ask * x.q : x.a.u * x.q), 0) / r.n;
     if (S.buyMode === 'order' && p.net - instaCost <= 0) donts.push('N\'achète pas les ingrédients en instantané : le coût passerait à ' + fmt(instaCost) + ' / item, plus de profit.');
     if (f.risk >= 40) donts.push('Pas plus de quelques unités tant que les ventes ne sont pas confirmées.');
@@ -731,8 +827,8 @@ function explain(f) {
 }
 
 /* ====================== Affichage ====================== */
-const TABS = [['all', 'Tous'], ['bz', 'Orders bazar'], ['craft', 'Crafts'], ['forge', 'Forge'], ['npc', 'PNJ'], ['anvil', 'Enclume'], ['gem', 'Pépites']];
-const TABS_LONG = [['all', 'Tous'], ['fusion', 'Fusions'], ['livres', 'Livres'], ['forge', 'Forge'], ['craft', 'Crafts'], ['order', 'Orders calmes'], ['npc', 'PNJ'], ['gem', 'Pépites']];
+const TABS = [['all', 'Tous'], ['bz', 'Orders bazar'], ['craft', 'Crafts'], ['forge', 'Forge'], ['npc', 'Achats PNJ'], ['anvil', 'Livres'], ['gem', 'Pépites']];
+const TABS_LONG = [['all', 'Tous'], ['fusion', 'Fusions'], ['livres', 'Livres'], ['forge', 'Forge'], ['craft', 'Crafts'], ['order', 'Orders calmes'], ['npc', 'Ventes PNJ'], ['troc', 'Échanges PNJ'], ['gem', 'Pépites']];
 const tabs = () => S.mode === 'long' ? TABS_LONG : TABS;
 // flips à la journée : comptés en profit par jour, donc triés à part de ceux à l'heure
 function visibleDay(q) {
