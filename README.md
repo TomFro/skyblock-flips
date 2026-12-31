@@ -11,3 +11,6 @@ Page web qui analyse en direct le bazar et l'Hôtel des ventes d'Hypixel Skybloc
 
 ## Ventes de l'Hôtel des ventes
 `scripts/ah_sales.py` (workflow `ah.yml`, toutes les 3 h) observe les ventes terminées pendant 20 minutes et écrit `data/ah.json`. La page s'en sert pour le prix et la vitesse de vente des crafts vendus à l'AH.
+
+## Vitesse des orders
+`scripts/fills.py` (workflow `fills.yml`, toutes les 3 h) enregistre le carnet toutes les 20 s pendant 1 h, y rejoue un buy order et un sell offer par item, et cumule les vitesses obtenues dans `data/flow.json`. La page en tire les temps et les quantités (`fillPlan` dans `app.js`).

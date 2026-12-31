@@ -403,7 +403,9 @@ const stackOf = id => {
 // un cycle doit rapporter assez pour valoir les clics, selon le capital réglé ; seuil plus haut pour une pépite
 // petit gain et pépite, en coins par cycle ; une pépite rapporte toujours au moins le gain minimum réglé
 const minCyc = () => 1e6, gemCyc = () => Math.max(S.minGain, {actif: 2e6, nuit: 10e6, long: 20e6}[S.mode]);
-const GEM_COMP = 8; // ordres concurrents au plus pour une pépite, à l'achat comme à la vente (voir mk)
+const LIM_COMP = {actif: 20, nuit: 8, long: 8};
+// ordres concurrents au plus pour une pépite. Mesuré : sans effet sur un order replacé toutes les 10 min, deux fois plus lent s'il est laissé seul
+const gemComp = () => LIM_COMP[S.mode];
 const GEM_TRIPS = 15; // une pépite ne demande pas plus d'inventaires pleins que ça
 const MAX_HAND = {actif: 0.5, nuit: 1, long: 1}; // heures de clics au plus par cycle
 const MIN_CYC = 5e4, MIN_PH = 50e3, MAX_RISK = 70; // en dessous de ce profit/h ou au-dessus de ce risque, le flip n'est pas affiché
@@ -461,8 +463,8 @@ function histOf(id) {
 const FILL = {
   prior: [[0.45, 0.35], [0.35, 0.28]], // part du flux obtenue par un item moyen : [achat, vente] order replacé toutes les 10 min, puis order laissé
   k: 0.5,     // heures de mesure que vaut cette moyenne
-  safe: 0.75, // marge : un order sur deux va plus vite que la vitesse mesurée, on annonce un peu plus lent
-  late: 0.7   // un order laissé 10 h se fait dépasser plus souvent que pendant une séance de mesure
+  safe: 0.75, // marge : rejoué sur des séances non vues, deux orders sur trois finissent alors dans le temps annoncé
+  late: 0.7   // la part obtenue reste stable de 30 min à 2 h ; au-delà ce n'est pas mesuré, marge par prudence
 };
 function fillPlan(id, sell) {
   const away = S.mode === 'actif' ? 0 : 1, flow = (sell ? D.bz[id].quick_status.buyMovingWeek : D.bz[id].quick_status.sellMovingWeek) / 168;
@@ -483,8 +485,8 @@ function maxQ(cycle, hi, h) {
   return lo;
 }
 // fourchette annoncée : la moitié du temps réel des orders rejoués tombe dedans (voir scripts/fills.py)
-const spanT = t => 'le plus souvent entre ' + fmtT(t * SPAN[0]) + ' et ' + fmtT(t * SPAN[1]);
-const SPAN = [0.4, 1.4];
+const SPAN = [0.35, 1.4];
+const spanT = t => S.mode === 'actif' ? 'le plus souvent entre ' + fmtT(t * SPAN[0]) + ' et ' + fmtT(t * SPAN[1]) : 'mais environ un order laissé seul sur cinq se fait dépasser et ne bouge plus : replace-le à chaque passage';
 const howMeasured = id => { const m = D.flow && D.flow.p[id]; return m ? 'vitesse mesurée sur le vrai carnet' : 'vitesse estimée, cet item s\'échange trop peu pour être mesuré'; };
 const planWait = plan => plan.reduce((t, [w]) => Math.max(t, w), 0);
 
@@ -724,7 +726,7 @@ function bestRoute(r, seen, opts, limits) {
       const hi = maxQ(q => { const t = times(q); return t.tHand > MAX_HAND[S.mode] || cost(q) > cap ? Infinity : t.tCycle; }, max, H);
       if (hi < 1) continue;
       // item lent ou très disputé : cette voie doit rapporter deux fois plus pour être préférée
-      const hard = orderComp(c.parts) > GEM_COMP || p.how === 'offer' && p.b.compS > GEM_COMP || Math.max(planWait(c.plan), planWait(p.plan)) > H * 0.25;
+      const hard = orderComp(c.parts) > gemComp() || p.how === 'offer' && p.b.compS > gemComp() || Math.max(planWait(c.plan), planWait(p.plan)) > H * 0.25;
       V.push({c, p, times, cost, hi, max, k: hard ? 0.5 : 1});
     }
   }
@@ -884,7 +886,7 @@ function mk(f) {
   f.risk = clamp(Math.round(f.risk), 0, 100);
   const compB = f.b ? f.b.compB : f.patient && f.patient.how === 'offer' ? f.patient.b.compS : 0;
   const compS = f.b ? f.b.compS : 0;
-  f.crowded = (compB + compS) > GEM_COMP && (f.b ? f.b.buyH * 168 > 2e5 : true) || f.compIn >= 12;
+  f.crowded = (compB + compS) > gemComp() && (f.b ? f.b.buyH * 168 > 2e5 : true) || f.compIn >= gemComp() * 1.5;
   /* Pépite : gain qui vaut le coup, file courte et concurrence supportable. Rejoué sur 29 photos du bazar (22 au 26/12/2026), un flip avec
      4 à 9 ordres en face gagne autant que prévu, comme ceux « sur les sites » : seuls les carnets plus chargés sont écartés. */
   f.known = !(f.patient && f.patient.how === 'ah') || !!(f.patient.sales && f.patient.sales.n >= 3) && f.mg <= 1; // ventes AH vraiment observées ; au-delà de 100 % de marge, ce sont souvent des exemplaires améliorés
@@ -893,7 +895,7 @@ function mk(f) {
   f.flash = !!(f.now && f.now.length && !f.c.plan.length && (f.patient.how === 'insta' || f.patient.how === 'npc')) || f.type === 'direct' && f.mg > 1;
   // slack : règles un peu plus larges pour une pépite déjà vue, sinon elle clignote à chaque actualisation
   const gem = slack => !f.crowded && !f.flash && f.known && !f.unsure && !(f.trips > GEM_TRIPS) &&
-    compB + compS <= GEM_COMP + (slack ? 4 : 0) && !(f.compIn > GEM_COMP + (slack ? 4 : 0)) && f.wait <= horizon() * (slack ? 0.4 : 0.25) &&
+    compB + compS <= gemComp() + (slack ? 4 : 0) && !(f.compIn > gemComp() + (slack ? 4 : 0)) && f.wait <= horizon() * (slack ? 0.4 : 0.25) &&
     f.mg >= (slack ? 0.03 : 0.04) && f.risk < (slack ? 45 : 35) && f.ph >= (slack ? 1.5e5 : 2e5) && f.cyc >= gemCyc() * (slack ? 0.7 : 1);
   const gk = S.mode + f.type + f.neu;
   f.gem = gem(false);
@@ -1039,7 +1041,7 @@ function explain(f) {
   const why = [['', 'Profit estimé : ' + fmt(f.ph) + ' / h sur l\'horizon ' + HORIZON_TXT[S.mode] + '.']].concat(f.R);
   if (f.listed) why.push(['warn', 'Listé en haut des sites de flips (classement par profit unitaire ou profit x volume) : beaucoup de joueurs le voient (score -10 %).']);
   if (f.crowded) why.push(['warn', 'Très surveillé : beaucoup d\'ordres au même prix, c\'est le genre de flip listé partout (score -20 %).']);
-  if (f.gem) why.push(['gain', 'Pépite : ' + GEM_COMP + ' ordres concurrents au plus à l\'achat et à la vente, remplissage rapide, marge correcte, gain d\'au moins ' + fmt(gemCyc()) + ' par cycle (score +15 %).']);
+  if (f.gem) why.push(['gain', 'Pépite : ' + gemComp() + ' ordres concurrents au plus à l\'achat et à la vente, remplissage rapide, marge correcte, gain d\'au moins ' + fmt(gemCyc()) + ' par cycle (score +15 %).']);
   why.push(['', 'Difficulté ' + f.diff + ' / 5 : score -' + Math.round((f.diff - 1) * 13) + ' %. Risque ' + f.risk + ' / 100.']);
   const ext = 'https://sky.coflnet.com/item/' + encodeURIComponent(f.type === 'bz' ? f.id : f.neu);
   return '<div><h4>Comment faire</h4><ol>' + steps.map(s => '<li>' + s + '</li>').join('') + '</ol>' +
