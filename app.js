@@ -3,10 +3,15 @@
 /* ====================== Réglages ====================== */
 const API = 'https://api.hypixel.net/v2';
 const WORKER = 'https://skyblock-profil.fromentib-tom.workers.dev'; // adresse du Cloudflare Worker (profil par pseudo), réglable aussi dans la page
-const DEF = {capital:150e6, share:25, flipper:0, buyMode:'order', forge:2, derpy:'auto', refresh:60, ah:true,
+const DEF = {v:2, capital:1e9, share:100, minGain:2e6, flipper:0, buyMode:'order', forge:2, derpy:'auto', refresh:60, ah:true,
   name:'', key:'', worker:'', reqOn:{}, reqOff:{}, mode:'actif', tab:'all', sort:'score', hideCrowded:false, hideLocked:false, hideRisky:false};
 let S = {...DEF};
-try { S = {...DEF, ...JSON.parse(localStorage.getItem('sbf.settings') || '{}')}; } catch (e) {}
+try {
+  const old = JSON.parse(localStorage.getItem('sbf.settings') || '{}');
+  // réglages d'avant : le capital de départ (150 M, 25 % par flip) cachait tous les crafts chers
+  if (!old.v) { old.v = 2; old.capital = Math.max(old.capital || 0, DEF.capital); old.share = DEF.share; }
+  S = {...DEF, ...old};
+} catch (e) {}
 const save = () => { try { localStorage.setItem('sbf.settings', JSON.stringify(S)); } catch (e) {} };
 const lsGet = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch (e) { return d; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
@@ -57,6 +62,8 @@ const bz2neu = id => { const m = id.match(/^ENCHANTMENT_(.+)_(\d+)$/); return m 
 let neu2bz = {};
 const BOOK_NAME = {REITERATE: 'DUPLEX'}; // l'ID interne n'est pas toujours le nom affiché en jeu
 const title = s => s.toLowerCase().replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+const PET_TIER = ['commun', 'peu commun', 'rare', 'épique', 'légendaire', 'mythique'], PET_RARITY = ['COMMON', 'UNCOMMON', 'RARE', 'EPIC', 'LEGENDARY', 'MYTHIC'];
+const isPet = neu => !!D.rec && /^\[Lvl/.test(D.rec.names[neu] || '');
 function nameOf(neu) {
   const m = neu.match(/^(.+)-(\d+)$/);
   const bzid = neu2bz[neu];
@@ -65,10 +72,11 @@ function nameOf(neu) {
     const base = ult ? m[1].slice(9) : m[1];
     return 'Livre ' + title(BOOK_NAME[base] || base) + ' ' + roman(+m[2]) + (ult ? ' (ultime)' : '');
   }
+  if (isPet(neu)) return D.rec.names[neu].replace(/^\[Lvl [^\]]*\] /, '') + ' ' + PET_TIER[m[2]] + ' (pet)';
   const it = D.items[bzid || neu] || D.items[neu.replace('-', ':')];
   return (it && it.name && it.name.replace(/§./g, '')) || (D.rec && D.rec.names[neu]) || title(neu);
 }
-const tierOf = neu => (D.items[neu2bz[neu] || neu] || {}).tier || 'COMMON';
+const tierOf = neu => isPet(neu) ? PET_RARITY[neu.split('-').pop()] : (D.items[neu2bz[neu] || neu] || {}).tier || 'COMMON';
 const npcOf = neu => (D.items[neu2bz[neu] || neu] || {}).npc_sell_price || 0;
 
 /* ====================== Chargement ====================== */
@@ -80,6 +88,7 @@ async function loadStatic() {
   D.rec = rec; D.hist = hist;
   D.med = await getJSON('data/med7.json').catch(() => null);
   D.ahSales = await getJSON('data/ah.json').catch(() => null);
+  D.ahLow = await getJSON('data/ah_low.json').catch(() => null);
   D.fusions = await getJSON('data/fusions.json').catch(() => []);
   try {
     const it = await getJSON(API + '/resources/skyblock/items');
@@ -197,14 +206,29 @@ async function loadBazaar() {
 
 /* --- Hôtel des ventes : plus bas BIN par nom --- */
 const cleanName = s => String(s || '').replace(/§./g, '').replace(/[✪➊➋➌➍➎✦⚚◆]/g, '').replace(/\s+/g, ' ').trim();
+const petKey = (name, tier) => name.replace(/^\[Lvl [^\]]*\] /, '') + '|' + tier;
+// items des recettes absents du bazar ; D.vague : noms portés par plusieurs items différents (15 Inferno Minion Fuel), que le nom seul ne départage pas
+function ahItems() {
+  const ids = new Set(), names = {};
+  for (const r of D.rec.recipes) for (const i of [r.o, ...Object.keys(r.i)]) if (!neu2bz[i] && !i.startsWith('SKYBLOCK_')) ids.add(i);
+  for (const i of ids) (names[nameOf(i)] || (names[nameOf(i)] = new Set())).add(i.replace(/^STARRED_/, ''));
+  D.vague = new Set(Object.keys(names).filter(n => names[n].size > 1));
+  return ids;
+}
+// BIN d'un item : ceux lus en direct, sinon les exemplaires neufs relevés par le site (la version étoilée partage le nom de l'autre)
+function ahOf(neu) {
+  if (!S.ah) return null;
+  const x = D.ahLow && D.ahLow.b[neu], live = D.ah && !neu.startsWith('STARRED_') && D.ah[neu];
+  if (live) return live;
+  if (x && (!D.ah || neu.startsWith('STARRED_') || D.vague && D.vague.has(nameOf(neu)))) return {p: x[0][0], p2: x[0][1] ?? Infinity, n: x[1], site: true};
+  return null;
+}
 async function loadAH() {
   if (D.ahLoading) return;
   D.ahLoading = true;
-  // plusieurs items différents sous le même nom (15 Inferno Minion Fuel, trois Aspect of the Leech) : le prix par nom ne veut rien dire
-  const ids = {};
-  for (const r of D.rec.recipes) for (const i of [r.o, ...Object.keys(r.i)]) if (!neu2bz[i] && i !== 'SKYBLOCK_COIN') (ids[nameOf(i)] || (ids[nameOf(i)] = new Set())).add(i.replace(/^STARRED_/, ''));
-  D.vague = new Set(Object.keys(ids).filter(n => ids[n].size > 1));
-  const wanted = new Set(Object.keys(ids).filter(n => !D.vague.has(n)));
+  // nom affiché -> item ; pour un pet, nom et rareté
+  const byName = {};
+  for (const neu of ahItems()) if (!D.vague.has(nameOf(neu))) byName[isPet(neu) ? petKey(D.rec.names[neu], tierOf(neu)) : nameOf(neu)] = neu.replace(/^STARRED_/, '');
   const low = {};
   const add = (name, a) => {
     const e = low[name] || (low[name] = {p: Infinity, p2: Infinity, n: 0, tier: a.tier});
@@ -216,10 +240,8 @@ async function loadAH() {
     for (const a of page.auctions) {
       if (!a.bin || a.claimed) continue;
       const n = cleanName(a.item_name);
-      if (n.startsWith('[Lvl')) continue;
-      if (wanted.has(n)) { add(n, a); continue; }
-      const k = n.indexOf(' ');
-      if (k > 0) { const n2 = n.slice(k + 1); if (wanted.has(n2)) add(n2, a); }
+      const neu = n.startsWith('[Lvl') ? byName[petKey(n, a.tier)] : byName[n] || byName[n.slice(n.indexOf(' ') + 1)];
+      if (neu) add(neu, a);
     }
   };
   $('ahProgress').hidden = false;
@@ -278,14 +300,21 @@ async function nbtName(b64) {
   }
   return null;
 }
-function ahSalesPerHour(name) {
-  const site = D.ahSales || {m: 0, s: {}}, [sn, smed] = site.s[name] || [0, 0];
-  const obsH = SALES.o / 36e5 + site.m / 60;
+/* Ventes d'un item : exemplaires neufs relevés par le site (c, par identifiant) dès 2 h d'observation ; avant, ou en complément,
+   toutes les ventes du même nom. Un exemplaire enchanté ou étoilé se vend plus cher que celui qui sort de la table de craft. */
+function ahSalesOf(neu) {
+  const site = D.ahSales || {m: 0, s: {}}, own = site.c && site.c[neu], byId = neu.startsWith('STARRED_') || isPet(neu) || D.vague && D.vague.has(nameOf(neu));
+  // peu d'observation : on part de 0,5 vente par heure pendant une demi-heure, puis les ventes vues prennent le dessus
+  const rate = (n, h) => (n + 0.25) / (h + 0.5);
+  if (site.c && (site.mc >= 120 || byId)) {
+    const n = own ? own[0] : 0, obsH = site.mc / 60;
+    return {rate: rate(n, obsH), n, obsH, med: own ? own[2] : 0, fresh: true};
+  }
+  const name = nameOf(neu), [sn, smed] = site.s[name] || [0, 0], obsH = SALES.o / 36e5 + site.m / 60;
   if (obsH < 0.25) return null;
   const mine = SALES.s[name] || [], n = mine.filter(x => x[0] > Date.now() - SALES.o).length + sn;
   // prix médian de la source qui a vu le plus de ventes
-  // peu d'observation : on part de 0,5 vente par heure pendant une demi-heure, puis les ventes vues prennent le dessus
-  return {rate: (n + 0.25) / (obsH + 0.5), n, obsH, med: sn >= mine.length ? smed : median(mine.map(x => x[1]))};
+  return {rate: rate(n, obsH), n, obsH, med: sn >= mine.length ? smed : median(mine.map(x => x[1]))};
 }
 
 /* --- Profil --- */
@@ -372,7 +401,8 @@ const stackOf = id => {
   return /^(ENDER_PEARL|EGG|SNOW_BALL)$/.test(it.material || '') || /(^|_)ENDER_PEARL$|^(SUPER_|ENCHANTED_)?EGG$|^SNOW_BALL$/.test(id) ? 16 : 64;
 };
 // un cycle doit rapporter assez pour valoir les clics, selon le capital réglé ; seuil plus haut pour une pépite
-const minCyc = () => Math.min(S.capital * 0.001, 3e5), gemCyc = () => S.mode === 'nuit' ? clamp(S.capital * 0.01, 5e5, 3e6) : clamp(S.capital * 0.005, 2.5e5, 1e6);
+// petit gain et pépite, en coins par cycle ; une pépite rapporte toujours au moins le gain minimum réglé
+const minCyc = () => 1e6, gemCyc = () => Math.max(S.minGain, {actif: 2e6, nuit: 10e6, long: 20e6}[S.mode]);
 const GEM_COMP = 8; // ordres concurrents au plus pour une pépite, à l'achat comme à la vente (voir mk)
 const GEM_TRIPS = 15; // une pépite ne demande pas plus d'inventaires pleins que ça
 const MAX_HAND = {actif: 0.5, nuit: 1, long: 1}; // heures de clics au plus par cycle
@@ -562,29 +592,31 @@ function acquire(neu, depth, seen, now) {
       return {u, at, low: u > at * 1.02, how: 'order', id: bzid, rate: b.sellH * share(b.compB), plan: orderPlan(b.sellH, b.compB, b.volB), b};
     }
   }
-  if (depth > 0) {
-    let best = null;
-    for (const r of RBY[neu] || []) {
-      if (r.t !== 'craft' || seen.has(r.o)) continue;
-      const sub = recipeCost(r, depth - 1, new Set([...seen, neu]), now);
-      if (sub && (!best || sub.u < best.u)) best = {u: sub.u, how: 'craft', r, parts: sub.parts, rate: sub.rate, plan: sub.plan};
-    }
-    if (best) return best;
+  // hors bazar : le moins cher entre l'acheter à l'AH et le fabriquer (table de craft, ou forge si elle tient dans le rythme)
+  const ah = ahOf(neu);
+  // compté au 2e BIN : le moins cher est souvent déjà parti
+  let best = ah && isFinite(ah.p) ? {u: isFinite(ah.p2) ? ah.p2 : ah.p, how: 'ah', rate: 20, plan: [], ah, fw: 0, fl: 0} : null;
+  if (depth > 0) for (const r of RBY[neu] || []) {
+    if (r.t !== 'craft' && r.t !== 'forge' || seen.has(r.o) || reqState(r.req) === false) continue;
+    const h = r.t === 'forge' ? forgeH(r) : 0;
+    if (h > horizon()) continue;
+    const sub = recipeCost(r, depth - 1, new Set([...seen, neu]), now);
+    if (sub && sub.fl + h <= horizon() && (!best || sub.u < best.u)) best = {u: sub.u, how: 'craft', r, parts: sub.parts, rate: sub.rate, plan: sub.plan, fw: sub.fw + h / r.n, fl: sub.fl + h};
   }
-  const n = nameOf(neu), ah = D.ah && D.ah[n];
-  if (ah && isFinite(ah.p)) return {u: ah.p, how: 'ah', rate: 2, plan: [[0, 2]], ah};
-  return null;
+  return best;
 }
 function recipeCost(r, depth, seen, now) {
-  let tot = 0, rate = Infinity; const parts = [], plan = [];
+  // fw : heures de forge par item pour les pièces intermédiaires ; fl : la plus longue suite de forges
+  let tot = 0, rate = Infinity, fw = 0, fl = 0; const parts = [], plan = [];
   for (const [i, q] of Object.entries(r.i)) {
     const a = acquire(i, depth, seen, now);
     if (!a) return null;
+    fw += (a.fw || 0) * q / r.n; fl = Math.max(fl, a.fl || 0);
     tot += a.u * q; rate = Math.min(rate, a.rate / q * r.n);
     for (const [w, v] of a.plan) plan.push([w, v / q * r.n]);
     parts.push({id: i, q, a});
   }
-  return {u: tot / r.n, rate, plan, parts};
+  return {u: tot / r.n, rate, plan, parts, fw, fl};
 }
 let RBY = {};
 
@@ -608,7 +640,7 @@ const handled = parts => parts.reduce((t, p) => t + (p.a.how === 'coins' ? 0 : p
 function rawParts(parts, k, buy = [], crafts = []) {
   for (const p of parts) {
     const q = p.q * k;
-    if (p.a.how === 'craft') { rawParts(p.a.parts, q / p.a.r.n, buy, crafts); crafts.push([p.id, q]); continue; }
+    if (p.a.how === 'craft') { rawParts(p.a.parts, q / p.a.r.n, buy, crafts); crafts.push([p.id, q, p.a.r]); continue; }
     const same = buy.find(x => x.id === p.id);
     if (same) same.q += q; else buy.push({id: p.id, q, a: p.a});
   }
@@ -635,9 +667,9 @@ function saleOptions(neu) {
       opts.push({how: 'insta', gross: g, net: g * (1 - T), plan: [], b, max, avg});
     }
   }
-  const name = nameOf(neu), ah = D.ah && D.ah[name];
+  const ah = ahOf(neu);
   if (ah && isFinite(ah.p)) {
-    const sales = ahSalesPerHour(name);
+    const sales = ahSalesOf(neu);
     // au plus le prix médian des ventes réelles : un BIN affiché plus cher ne part pas forcément
     const sure = sales && sales.n >= 3 && sales.med;
     // au moins 2 ventes par heure : le BIN le moins cher part avant le tien, tu te places sous le suivant
@@ -646,18 +678,19 @@ function saleOptions(neu) {
     const derpy = S.derpy === 'on' || (S.derpy === 'auto' && D.derpy);
     const claimRate = p > 1e6 ? 0.01 * (derpy ? 4 : 1) : 0;
     const claim = Math.min(p * claimRate, Math.max(0, p - 1e6));
-    opts.push({how: 'ah', gross: p, net: p - p * list - claim, list, claim, derpy, plan: [[0, (sales ? Math.max(sales.rate, 0.05) : 0.5) * AH_SHARE]], ah, sales, name});
+    opts.push({how: 'ah', gross: p, net: p - p * list - claim, list, claim, derpy, plan: [[0, (sales ? Math.max(sales.rate, 0.05) : 0.5) * AH_SHARE]], ah, sales});
   }
   const npc = npcOf(neu);
   if (npc) opts.push({how: 'npc', gross: npc, net: npc, plan: []});
   return opts;
 }
 
+const DEPTH = 4; // crafts en chaîne au plus (un drill : 4 niveaux de pièces)
 /* --- Meilleure façon de faire une recette ---
    Pour chaque ingrédient (buy order ou achat instantané) et chaque sortie (sell offer, vente instantanée, AH, PNJ), la quantité
    qui rapporte le plus dans l'horizon. Chaque item de plus doit garder 4 % de marge ; à défaut, 2 %. */
 function bestRoute(r, seen, opts, limits) {
-  const H = horizon(), cap = S.capital * S.share / 100, base = recipeCost(r, 2, seen);
+  const H = horizon(), cap = S.capital * S.share / 100, base = recipeCost(r, DEPTH, seen);
   if (!base || !base.u) return null;
   const ids = S.buyMode === 'insta' ? [] : rawParts(base.parts, 1).buy.filter(x => x.a.how === 'order').map(x => x.id);
   const picks = [null];
@@ -666,7 +699,7 @@ function bestRoute(r, seen, opts, limits) {
   const top = Math.max(...opts.map(o => Math.max(o.net, o.how === 'insta' ? o.avg : 0)));
   const V = [];
   for (const now of picks) {
-    const c = now ? recipeCost(r, 2, seen, now) : base;
+    const c = now ? recipeCost(r, DEPTH, seen, now) : base;
     if (!c) continue;
     const need = rawParts(c.parts, 1 / r.n).buy, order = need.some(x => x.a.plan.length);
     const cost = q => need.reduce((t, x) => t + (x.a.how === 'insta' ? walk(x.a.b, x.q * q) : paidAt(x.a, x.q * q) * x.q * q), 0);
@@ -703,7 +736,7 @@ const forgeH = r => (r.dur || 0) / 3600 * (D.forgeMult || 1);
 
 /* --- 2. Crafts, forge, PNJ et enclume --- */
 function noteRoute(r, opts, H) {
-  const c = recipeCost(r, 2, new Set([r.o]));
+  const c = recipeCost(r, DEPTH, new Set([r.o]));
   if (!c) return note(r.o, 1, () => 'un ingrédient n\'a pas de prix en ce moment (ni bazar, ni Hôtel des ventes).');
   const need = rawParts(c.parts, 1 / r.n).buy, cost = need.reduce((t, x) => t + (x.a.at || x.a.u) * x.q, 0), net = Math.max(...opts.map(o => o.net)), dur = fmtT(H);
   const nums = () => 'coûte ' + fmt(cost) + ' et se revend ' + fmt(net) + ' après taxes';
@@ -726,7 +759,7 @@ function craftFlips(out) {
   // item du bazar racheté plus cher par un PNJ : aucun craft
   for (const neu in neu2bz) if (npcOf(neu)) recs.push({t: 'direct', o: neu, n: 1, i: {[neu]: 1}});
   for (const r of recs) {
-    if (r.t === 'npc' && !Object.keys(r.i).includes('SKYBLOCK_COIN') && !Object.keys(r.i).every(i => neu2bz[i])) continue;
+    if (r.t === 'npc' && !Object.keys(r.i).includes('SKYBLOCK_COIN') && !Object.keys(r.i).every(i => neu2bz[i] || ahOf(i))) continue;
     if (r.t === 'npc' && (r.isl === 'rift' || /BINGO/.test(r.npcid || ''))) continue;
     const gate = npcGate(r);
     if (!gateOpen(gate)) { note(r.o, 6, () => (r.npc || 'le PNJ') + ' ne le vend que ' + gate.when + '.'); continue; } // PNJ absent maintenant ou avant la fin du flip
@@ -734,13 +767,14 @@ function craftFlips(out) {
     if (ev) { note(r.o, 6, () => 'dépend d\'un événement : ' + nameOf(bz2neu(ev)) + ' ne s\'obtient que ' + EVENT_ITEMS[ev].when + '.'); continue; }
     let opts = saleOptions(r.o);
     if (r.t === 'direct') opts = opts.filter(o => o.how === 'npc');
-    if (!opts.length) { if (r.t !== 'direct') note(r.o, 1, () => D.ah && D.vague.has(nameOf(r.o)) ? 'plusieurs items différents portent ce nom à l\'Hôtel des ventes, le prix n\'est pas fiable.' : D.ah ? 'aucun exemplaire en vente au bazar ni à l\'Hôtel des ventes en ce moment, donc pas de prix fiable.' : S.ah ? D.ahLoading ? 'prix de l\'Hôtel des ventes en cours de chargement, attends quelques secondes.' : 'Hôtel des ventes injoignable : réessaie avec le bouton Actualiser.' : 'l\'Hôtel des ventes est désactivé dans tes réglages.'); continue; }
+    if (!opts.length) { if (r.t !== 'direct') note(r.o, 1, () => D.vague && D.vague.has(nameOf(r.o)) ? 'plusieurs items différents portent ce nom à l\'Hôtel des ventes, le prix n\'est pas fiable.' : D.ah ? 'aucun exemplaire en vente au bazar ni à l\'Hôtel des ventes en ce moment, donc pas de prix fiable.' : S.ah ? D.ahLoading ? 'prix de l\'Hôtel des ventes en cours de chargement, attends quelques secondes.' : 'Hôtel des ventes injoignable : réessaie avec le bouton Actualiser.' : 'l\'Hôtel des ventes est désactivé dans tes réglages.'); continue; }
     const coinOnly = r.t === 'npc' && Object.keys(r.i).length === 1 && r.i.SKYBLOCK_COIN != null;
     const npcCap = coinOnly && neu2bz[r.o] ? 640 * (D.spree ? 10 : 1) : Infinity;
     // une forge plus longue que l'horizon n'a pas sa place dans ce rythme
-    const durH = forgeH(r), batches = r.t === 'forge' ? Math.floor(H / Math.max(durH, 1e-3)) : 0, stackOut = stackOf(neu2bz[r.o] || r.o);
+    // Kat ne s'occupe que d'un pet à la fois
+    const wait = r.t === 'forge' || r.t === 'kat', slots = r.t === 'kat' ? 1 : S.forge, durH = r.t === 'kat' ? r.dur / 3600 : forgeH(r), batches = wait ? Math.floor(H / Math.max(durH, 1e-3)) : 0, stackOut = stackOf(neu2bz[r.o] || r.o);
     const limits = (c, patient) => {
-      const flow = Math.min(fillQ(c.plan, H), fillQ(patient.plan, H), r.t === 'forge' ? S.forge * r.n * batches : Infinity);
+      const flow = Math.min(fillQ(c.plan, H), fillQ(patient.plan, H), wait ? slots * r.n * batches : Infinity);
       const free = Math.min(cap / Math.min(c.u, c.parts.reduce((t, x) => t + (x.a.at || x.a.u) * x.q, 0) / r.n), flow, patient.how === 'ah' ? 14 : patient.how === 'npc' ? NPC_SELL_DAY / patient.gross : patient.how === 'insta' ? patient.max : Infinity, npcCap);
       const slotsIn = handled(c.parts);
       // une revente au PNJ ne vaut pas plus d'inventaires pleins qu'une pépite
@@ -749,7 +783,8 @@ function craftFlips(out) {
       const times = q => {
         const nCr = Math.ceil(q / r.n);
         const tIn = c.plan.length ? fillT(c.plan, q) : 0.05, tOut = patient.plan.length ? fillT(patient.plan, q) : 0.02;
-        const tF = r.t === 'forge' ? Math.ceil(q / r.n / S.forge) * durH : 0;
+        // pièces intermédiaires d'abord, réparties sur les emplacements, puis l'item
+        const tF = Math.max(c.fl, q * c.fw / S.forge) + (wait ? Math.ceil(q / r.n / slots) * durH : 0);
         // l'inventaire limite chaque voyage : achats à récupérer, puis produit à vendre s'il ne s'empile pas
         const trips = (nCr * slotsIn + (stackOut === 1 && r.t !== 'direct' ? q : 0)) / SLOTS;
         const tHand = (trips * TRIP + (r.t === 'craft' ? nCr * 2 : r.t === 'anvil' ? q * 5 * (Object.values(r.i)[0] - 1) : r.t === 'fusion' ? nCr * 20 : r.t === 'npc' ? Math.ceil(q / 64) * 3 : 0)) / 3600 + (patient.how === 'ah' ? q * 15 / 3600 : 0);
@@ -772,9 +807,9 @@ function craftFlips(out) {
     // achat, fabrication et vente s'enchaînent
     // un carnet vidé en instantané ne se recharge pas tout de suite : un seul passage compté par heure
     const ph = cyc / Math.max(tCycle, now.length || patient.how === 'insta' ? 1 : 1 / 6);
-    // la forge tourne sans toi : pour le score, l'attente ne compte qu'à 25 %
-    const phScore = r.t === 'forge' ? cyc / Math.max(tIn + tOut + tHand + tF * 0.25, 1 / 6) : ph;
-    const perSlotDay = r.t === 'forge' ? unit * r.n / Math.max(durH, 1e-3) * 24 : 0;
+    // la forge (ou Kat) tourne sans toi : pour le score, l'attente ne compte qu'à 25 %
+    const phScore = tF ? cyc / Math.max(tIn + tOut + tHand + tF * 0.25, 1 / 6) : ph;
+    const perSlotDay = wait ? unit * r.n / Math.max(durH, 1e-3) * 24 : 0;
     // risques
     let risk = 0; const R = [];
     if (patient.b) { const br = bookRisks(patient.b, patient.how === 'insta' ? 'buy' : 'sell'); risk += br.risk; R.push(...br.R); }
@@ -839,7 +874,7 @@ function mk(f) {
   f.crowded = (compB + compS) > GEM_COMP && (f.b ? f.b.buyH * 168 > 2e5 : true) || f.compIn >= 12;
   /* Pépite : gain qui vaut le coup, file courte et concurrence supportable. Rejoué sur 29 photos du bazar (22 au 26/12/2026), un flip avec
      4 à 9 ordres en face gagne autant que prévu, comme ceux « sur les sites » : seuls les carnets plus chargés sont écartés. */
-  f.known = !(f.patient && f.patient.how === 'ah') || !!(f.patient.sales && f.patient.sales.n >= 3) && f.mg <= 1; // ventes AH vraiment observées ; au-delà de 100 % de marge, ce sont souvent des exemplaires améliorés
+  f.known = !(f.patient && f.patient.how === 'ah') || !!(f.patient.sales && f.patient.sales.n >= 3) && (f.patient.sales.fresh || f.mg <= 1); // ventes AH vraiment observées ; au-delà de 100 % de marge, ce sont souvent des exemplaires améliorés
   f.unsure = f.type === 'fusion' && !PEPITES.FUSED.has(f.r.o);
   // tout en instantané ou revente au PNJ hors norme : à saisir, mais l'écart peut disparaître avant toi
   f.flash = !!(f.now && f.now.length && !f.c.plan.length && (f.patient.how === 'insta' || f.patient.how === 'npc')) || f.type === 'direct' && f.mg > 1;
@@ -860,11 +895,12 @@ function mk(f) {
 const keyOf = f => (f.key || f.type + f.neu + (f.r ? JSON.stringify(f.r.i) : ''));
 function compute() {
   if (!D.bz || !D.rec) return;
+  if (!D.vague) ahItems();
   // flips des autres rythmes : pour compter leurs pépites et répondre à une recherche, ils ne se mélangent jamais aux flips du rythme choisi
   OTHER = ['actif', 'nuit', 'long'].filter(m => m !== S.mode).map(m => withMode(m, () => { computeMode(); return [m, FLIPS.concat(DAY)]; }));
   computeMode();
 }
-const LONG_FAM = {bz: 'order', craft: 'craft', forge: 'forge', npc: 'troc', anvil: 'livres', fusion: 'fusion', direct: 'npc'};
+const LONG_FAM = {bz: 'order', craft: 'craft', forge: 'forge', npc: 'troc', kat: 'kat', anvil: 'livres', fusion: 'fusion', direct: 'npc'};
 function computeMode() {
   WHY = {};
   RBY = {};
@@ -905,12 +941,12 @@ function computeMode() {
     const have = new Set(DAY.map(f => f.neu));
     FLIPS = FLIPS.filter(f => f.tCycle > HORIZON.nuit && !have.has(f.neu) && f.ph * 24 >= 2e6);
     // même échelle que les flips à la journée : profit par jour, réduit de 20 % comme eux
-    for (const f of FLIPS) { f.gem = false; f.fam = LONG_FAM[f.type]; f.score *= 24 * 0.8; }
+    for (const f of FLIPS) { f.fam = LONG_FAM[f.type]; f.score *= 24 * 0.8; }
   }
 }
 
 /* ====================== Explications détaillées ====================== */
-const TYPE = {bz: 'Flip d\'orders bazar', craft: 'Craft', forge: 'Forge', npc: 'Achat au PNJ', anvil: 'Livres (enclume)', fusion: 'Fusion de shards', direct: 'Revente au PNJ'};
+const TYPE = {bz: 'Flip d\'orders bazar', craft: 'Craft', forge: 'Forge', npc: 'Achat au PNJ', kat: 'Pet amélioré chez Kat', anvil: 'Livres (enclume)', fusion: 'Fusion de shards', direct: 'Revente au PNJ'};
 const HOW = {offer: 'sell offer au bazar', insta: 'vente instantanée au bazar', ah: 'BIN à l\'Hôtel des ventes', npc: 'vente au PNJ'};
 function explain(f) {
   const T = tax(), steps = [], dos = [], donts = [], rows = [];
@@ -941,9 +977,9 @@ function explain(f) {
       if (a.how === 'coins') return fmt(q) + ' coins';
       if (a.how === 'order') return '<b>' + nf0.format(q) + ' × ' + n + '</b> en buy order à ' + price(a.at) + (paidAt(a, q) > a.at * 1.02 ? ' (compté à ' + price(paidAt(a, q)) + ', car le prix peut remonter pendant l\'attente)' : '') + ' (≈ ' + fmtT(fillT(a.plan, q)) + ')';
       if (a.how === 'insta') return '<b>' + nf0.format(q) + ' × ' + n + '</b> en <b>achat instantané</b>, vers ' + price(walk(a.b, q) / q) + ' l\'unité en moyenne (' + fmt(walk(a.b, q)) + ' au total, dernier prix pris ' + price(lastPrice(a.b, q)) + ')';
-      return '<b>' + nf0.format(q) + ' × ' + n + '</b> à l\'AH, BIN vers ' + fmt(a.u);
+      return '<b>' + nf0.format(q) + ' × ' + n + '</b> à l\'AH, BIN vers ' + fmt(a.u) + (a.ah.p < a.u ? ' (le moins cher est à ' + fmt(a.ah.p) + ')' : '');
     });
-    const pre = raw.crafts.length ? 'Fabrique d\'abord : ' + raw.crafts.map(([id, q]) => '<b>' + nf0.format(Math.ceil(q - 1e-6)) + ' × ' + esc(nameOf(id)) + '</b>').join(', puis ') + '.' : '';
+    const pre = raw.crafts.length ? 'Fabrique d\'abord : ' + raw.crafts.map(([id, q, r]) => '<b>' + nf0.format(Math.ceil(q - 1e-6)) + ' × ' + esc(nameOf(id)) + '</b>' + (r.t === 'forge' ? ' (forge, ' + fmtT(forgeH(r)) + ')' : '')).join(', puis ') + '.' : '';
     if (f.type === 'npc') steps.push('Va voir <b>' + esc(r.npc || 'le PNJ') + '</b> et achète ' + nf0.format(f.Q) + ' × ' + esc(f.name) + ' contre : ' + buyLines.join(' ; ') + '.');
     else steps.push('Achète : ' + buyLines.join(' ; ') + '.');
     const mixed = raw.buy.some(p => p.a.how === 'order') && f.now.length;
@@ -953,6 +989,10 @@ function explain(f) {
     if (f.trips > 1) steps.push('Tout ne tient pas dans ton inventaire : compte environ <b>' + nf0.format(Math.ceil(f.trips)) + ' inventaires pleins</b>. ' + (f.type === 'direct' ? 'Récupère et vends' : 'Récupère, fabrique et vends') + ' par lots.');
     if (f.type === 'craft') steps.push('Crafte ' + nf0.format(nOut) + ' fois (le <b>Supercraft</b>, bien plus rapide, demande le rang VIP). Chaque craft donne ' + r.n + ' item(s).');
     if (f.type === 'forge') steps.push('Lance la <b>Forge</b> (Dwarven Mines) : ' + nOut + ' forge(s) de <b>' + fmtT(forgeH(r)) + '</b> chacune sur ' + S.forge + ' emplacement(s), soit <b>' + fmtT(f.tF) + '</b> d\'attente au total (moins avec Quick Forge du HotM). Le profit/h compte cette attente.');
+    if (f.type === 'kat') {
+      steps.push('Donne le pet à <b>Kat</b> (Hub) avec les items et les coins demandés, attends <b>' + fmtT(r.dur / 3600) + '</b>, puis récupère-le. Kat ne garde qu\'un pet à la fois.');
+      dos.push('Les deux prix sont ceux des pets les moins chers de leur rareté, donc de bas niveau : n\'achète pas un pet déjà monté. Une Kat Flower raccourcit l\'attente d\'un jour.');
+    }
     if (f.type === 'anvil') steps.push('À l\'enclume, combine les livres deux par deux jusqu\'au niveau voulu : ' + nf0.format(f.Q * (Object.values(r.i)[0] - 1)) + ' combinaison(s), sans coût en coins ni en niveaux.');
     if (f.type === 'fusion') {
       steps.push('À la <b>Fusion Machine</b> (Tangleburg, Galatea), fais ' + nf0.format(nOut) + ' fusion(s) de ' + c.parts.map(p => p.q + ' ' + esc(nameOf(p.id))).join(' + ') + ' et choisis <b>' + esc(f.name) + '</b>. Chacune donne ' + r.n + ' shards.');
@@ -974,12 +1014,13 @@ function explain(f) {
     if (f.risk >= 40) donts.push('Pas plus de quelques unités tant que les ventes ne sont pas confirmées.');
     if (f.rs === false) donts.push('Recette non débloquée sur ton profil : impossible pour l\'instant.');
     rows.push(['Temps d\'un cycle', fmtT(f.tCycle)], ['dont achats', fmtT(f.tIn)]);
-    if (f.tF) rows.push(['dont forge', fmtT(f.tF) + ' (' + S.forge + ' emplacement' + (S.forge > 1 ? 's' : '') + ')']);
+    if (f.tF && f.type === 'kat') rows.push(['dont attente chez Kat', fmtT(f.tF)]);
+    else if (f.tF) rows.push(['dont forge', fmtT(f.tF) + ' (' + S.forge + ' emplacement' + (S.forge > 1 ? 's' : '') + ')']);
     if (f.tHand >= 1 / 60) rows.push(['dont manipulations', fmtT(f.tHand)]);
     if (f.trips > 1) rows.push(['Inventaires pleins à manipuler', nf0.format(Math.ceil(f.trips))]);
     rows.push(['dont vente', fmtT(f.tOut)]);
     rows.push(['Coût par item', fmt(f.cost)], ['Revente nette par item', fmt(p.net)], ['Profit net par item', fmt(f.unit)], ['Quantité conseillée', nf0.format(f.Q)], ['Capital engagé', fmt(f.cap)]);
-    if (p.how === 'ah') rows.push(['BIN en vente', nf0.format(p.ah.n)], ['2e plus bas BIN', isFinite(p.ah.p2) ? price(p.ah.p2) : '–'], ['Ventes AH observées', p.sales ? p.sales.n + ' en ' + fmtT(p.sales.obsH) : 'mesure en cours']);
+    if (p.how === 'ah') rows.push(['BIN en vente', nf0.format(p.ah.n)], ['2e plus bas BIN', isFinite(p.ah.p2) ? price(p.ah.p2) : '–'], [p.sales && p.sales.fresh ? 'Ventes AH d\'exemplaires neufs' : 'Ventes AH observées', p.sales ? p.sales.n + ' en ' + fmtT(p.sales.obsH) : 'mesure en cours']);
     if (p.b) rows.push(['Achats instantanés / sem. (produit)', fmt(p.b.buyH * 168)]);
   }
   const why = [['', 'Profit estimé : ' + fmt(f.ph) + ' / h sur l\'horizon ' + HORIZON_TXT[S.mode] + '.']].concat(f.R);
@@ -997,14 +1038,15 @@ function explain(f) {
 }
 
 /* ====================== Affichage ====================== */
-const TABS = [['all', 'Tous'], ['bz', 'Orders bazar'], ['craft', 'Crafts'], ['forge', 'Forge'], ['npc', 'Achats PNJ'], ['anvil', 'Livres'], ['fusion', 'Fusions'], ['direct', 'Reventes PNJ'], ['gem', 'Pépites']];
-const TABS_LONG = [['all', 'Tous'], ['fusion', 'Fusions'], ['livres', 'Livres'], ['forge', 'Forge'], ['craft', 'Crafts'], ['order', 'Orders calmes'], ['npc', 'Ventes PNJ'], ['troc', 'Échanges PNJ'], ['gem', 'Pépites']];
+const TABS = [['all', 'Tous'], ['bz', 'Orders bazar'], ['craft', 'Crafts'], ['forge', 'Forge'], ['npc', 'Achats PNJ'], ['kat', 'Pets (Kat)'], ['anvil', 'Livres'], ['fusion', 'Fusions'], ['direct', 'Reventes PNJ'], ['gem', 'Pépites']];
+const TABS_LONG = [['all', 'Tous'], ['fusion', 'Fusions'], ['livres', 'Livres'], ['forge', 'Forge'], ['craft', 'Crafts'], ['kat', 'Pets (Kat)'], ['order', 'Orders calmes'], ['npc', 'Ventes PNJ'], ['troc', 'Échanges PNJ'], ['gem', 'Pépites']];
 const tabs = () => S.mode === 'long' ? TABS_LONG : TABS;
 // flips à la journée : comptés en profit par jour, donc triés à part de ceux à l'heure
 // recherche souple : « infini pots » trouve InfiniPot™
 const plain = t => t.normalize('NFD').toLowerCase().replace(/[^a-z0-9 ]/g, '');
 const matches = (name, q) => { const n = plain(name).replace(/ /g, ''); return plain(q).split(' ').every(w => n.includes(w.replace(/s$/, ''))); };
-const passes = (f, q) => (!q || matches(f.name, q)) && !(S.hideCrowded && (f.crowded || f.listed)) && !(S.hideLocked && f.rs === false) && !(S.hideRisky && f.risk >= 50);
+const gainOf = f => f.type === 'day' ? f.day : f.cyc;
+const passes = (f, q) => (q ? matches(f.name, q) : gainOf(f) >= S.minGain) && !(S.hideCrowded && (f.crowded || f.listed)) && !(S.hideLocked && f.rs === false) && !(S.hideRisky && f.risk >= 50);
 function visibleDay(q) {
   const k = {pc: f => -f.day, ph: f => -f.day, mg: f => -f.mg, risk: f => f.risk - f.score / 1e12, diff: f => f.diff - f.score / 1e12}[S.sort] || (f => -f.score);
   return DAY.filter(f => (S.tab === 'all' || (S.tab === 'gem' ? f.gem : f.fam === S.tab)) && passes(f, q)).sort((a, b) => k(a) - k(b));
@@ -1075,7 +1117,7 @@ function render() {
   for (const f of okD) { counts[f.fam] = (counts[f.fam] || 0) + 1; if (f.gem) counts.gem = (counts.gem || 0) + 1; }
   counts.all = okF.length + okD.length;
   $('tabs').innerHTML = tabs().map(([k, l]) => '<button type="button" role="tab" data-tab="' + k + '" aria-selected="' + (S.tab === k) + '">' + l + '<em>' + (counts[k] || 0) + '</em></button>').join('');
-  $('list').innerHTML = VIS.length ? VIS.slice(0, shown).map(card).join('') : '<p class="empty">' + (D.bz ? (S.tab === 'gem' && !$('q').value.trim() ? 'Aucune pépite en ce moment dans ce rythme : aucun flip peu surveillé ne rapporte assez par cycle (' + (S.mode === 'long' ? '3 M par jour' : fmt(gemCyc())) + ' au moins).' : 'Aucun flip ne correspond à ces filtres.') : 'Chargement des données…') + '</p>';
+  $('list').innerHTML = VIS.length ? VIS.slice(0, shown).map(card).join('') : '<p class="empty">' + (D.bz ? (S.tab === 'gem' && !$('q').value.trim() ? 'Aucune pépite en ce moment dans ce rythme : aucun flip peu surveillé ne rapporte assez par cycle (' + (S.mode === 'long' ? '3 M par jour ou ' : '') + fmt(gemCyc()) + ' au moins).' : 'Aucun flip ne correspond à ces filtres.') : 'Chargement des données…') + '</p>';
   if (D.bz && S.tab === 'gem') {
     const near = total < 5 ? okF.filter(f => !f.gem && !f.crowded && !f.flash && !f.unsure && f.known && f.risk < 35 && f.rs !== false).sort((a, b) => b.score - a.score).slice(0, 8 - total) : [];
     const sec = (t, sub, L) => { if (!L.length) return ''; const o = VIS.length; VIS = VIS.concat(L); return '<h2 class="sec">' + t + '</h2><p class="note">' + sub + '</p>' + L.map((f, i) => card(f, o + i)).join(''); };
@@ -1084,6 +1126,8 @@ function render() {
     if (go.length) $('list').innerHTML += '<p class="note">Dans les autres rythmes : ' + go.map(([m, n]) => '<button type="button" class="ghost" data-go="' + m + '">' + n + ' pépite(s) en ' + HORIZON_TXT[m] + '</button>').join(' ') + '</p>';
   }
   if (D.bz && plain(ql).length >= 3) $('list').innerHTML += missing(ql);
+  const tiny = ql ? [] : FLIPS.concat(DAY).filter(f => gainOf(f) < S.minGain);
+  if (tiny.length) $('list').innerHTML += '<p class="note">' + tiny.length + ' flip(s) masqué(s) : ils rapportent moins de ' + fmt(S.minGain) + '. Tu peux changer ce minimum dans les réglages, ou chercher un item par son nom.</p>';
   if (D.bz && S.hideLocked && !ql) {
     const by = {};
     for (const f of okLocked) { const e = by[f.req] || (by[f.req] = {n: 0, g: 0}); e.n++; e.g = Math.max(e.g, f.cyc || f.day || 0); }
@@ -1137,13 +1181,14 @@ $('refresh').addEventListener('click', async () => { await refreshBazaar(); if (
 const sheet = $('settings');
 const parseNum = s => { const m = String(s).replace(/\s/g, '').replace(',', '.').match(/^([\d.]+)\s*([kmb])?$/i); if (!m) return NaN; return +m[1] * ({k: 1e3, m: 1e6, b: 1e9}[(m[2] || '').toLowerCase()] || 1); };
 function openSettings() {
-  $('sCapital').value = fmt(S.capital).replace(/\s/g, ''); $('sShare').value = S.share; $('sFlipper').value = S.flipper; $('sBuyMode').value = S.buyMode;
+  $('sCapital').value = fmt(S.capital).replace(/\s/g, ''); $('sShare').value = S.share; $('sMinGain').value = fmt(S.minGain).replace(/\s/g, ''); $('sFlipper').value = S.flipper; $('sBuyMode').value = S.buyMode;
   $('sForge').value = S.forge; $('sDerpy').value = S.derpy; $('sRefresh').value = S.refresh; $('sAh').checked = S.ah; $('sName').value = S.name; $('sKey').value = S.key; $('sWorker').value = S.worker || WORKER;
   renderReqs(); sheet.hidden = false; $('closeSettings').focus();
 }
 function closeSettings() {
   const cap = parseNum($('sCapital').value); if (cap > 0) S.capital = cap;
-  S.share = clamp(+$('sShare').value || 25, 1, 100); S.flipper = +$('sFlipper').value; S.buyMode = $('sBuyMode').value;
+  const min = parseNum($('sMinGain').value); if (min >= 0) S.minGain = min;
+  S.share = clamp(+$('sShare').value || 100, 1, 100); S.flipper = +$('sFlipper').value; S.buyMode = $('sBuyMode').value;
   S.forge = clamp(+$('sForge').value || 2, 1, 7); S.derpy = $('sDerpy').value; S.refresh = clamp(+$('sRefresh').value || 60, 20, 600);
   S.ah = $('sAh').checked; S.name = $('sName').value.trim(); S.key = $('sKey').value.trim(); S.worker = $('sWorker').value.trim();
   save(); sheet.hidden = true; schedule(); compute(); render(); $('openSettings').focus();
