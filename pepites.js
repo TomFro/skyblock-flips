@@ -38,11 +38,11 @@ function compute(C) {
     const sum = (L, k) => L.reduce((s, o) => s + o[k], 0);
     const w = C.flows(id), inDay = w.sellW / 7, outDay = w.buyW / 7;
     const nb = sum(near(p.sell_summary, 0.005), 'orders'), ns = sum(near(p.buy_summary, 0.005), 'orders');
-    const cut = n => n <= 4 ? 0.1 : n <= 8 ? 0.07 : 0.05;
+    // vitesse mesurée d'un order laissé en place ; deux ou trois passages par jour, donc devant la moitié du temps environ
+    const [[wB, vB]] = C.fillPlan(id, false), [[wS, vS]] = C.fillPlan(id, true);
     return cache[id] = {id, h, bid: p.sell_summary[0].pricePerUnit, ask: p.buy_summary[0].pricePerUnit, inDay, outDay, nb, ns,
-      getIn: inDay * cut(nb), getOut: outDay * cut(ns), // ce que tu peux espérer capter en un jour
-      aheadB: inDay ? sum(near(p.sell_summary, 0.02), 'amount') / inDay : Infinity,
-      aheadS: outDay ? sum(near(p.buy_summary, 0.02), 'amount') / outDay : Infinity};
+      getIn: Math.min(inDay * 0.15, vB * 12), getOut: Math.min(outDay * 0.15, vS * 12), // ce que tu peux espérer capter en un jour
+      aheadB: wB / 24, aheadS: wS / 24}; // attente avant le premier item, en jours
   };
   // rejoue une transformation sur l'historique ; profits par lancement
   const replay = (o, n, parts, coins) => {
@@ -86,7 +86,7 @@ function compute(C) {
     f.wait = Math.max(0, ...f.parts.map(p => p.m.aheadB)); f.waitS = f.fam === 'npc' ? 0 : f.o.aheadS;
     f.comp = Math.max(0, ...f.parts.map(p => p.m.nb)); f.compS = f.fam === 'npc' ? 0 : f.o.ns;
     if (f.wait > 0.75 || f.waitS > 1) return;
-    // la file des concurrents passe avant ta quantité : achat, fabrication et vente doivent tenir en 48 h
+    // délai avant le premier item compris : achat, fabrication et vente doivent tenir en 48 h
     f.tIn = Math.max(f.tIn, ...f.parts.map(p => 24 * (p.m.aheadB + f.Q * p.q / p.m.inDay)));
     if (f.fam !== 'npc') f.tOut = Math.max(f.tOut, 24 * (f.o.aheadS + f.Q * f.n / f.o.outDay));
     if (cycleH(f) > 48) return;
@@ -97,7 +97,7 @@ function compute(C) {
     if (h && h.trend && h.trend < 0.6) { risk += 12; f.fall = h.trend; }
     f.risk = Math.round(Math.min(100, risk));
     f.diff = {npc: 1, order: 1, craft: 2, forge: 2, livres: 2, troc: 2, fusion: 3}[f.fam] + (f.parts.length > 2 ? 1 : 0) + (f.hand > 0.4 ? 1 : 0);
-    // pépite : tient sur 7 jours, files courtes, et une sortie de secours ou un carnet calme
+    // pépite : tient sur 7 jours, remplissage rapide, et une sortie de secours ou un carnet calme
     f.gem = !f.unsure && !f.listed && f.rs !== false && f.ok >= 0.95 && f.risk <= 25 && f.comp <= 12 && f.wait <= 0.5 && f.waitS <= 1 && !f.fall && f.day >= 3e6 && !(f.trips > C.GEM_TRIPS) &&
       (f.fam === 'order' ? f.flat >= 0.6 && f.fwd >= 0.95 && f.comp <= 5 : f.fam === 'npc' ? f.comp <= 8 : (f.fam !== 'fusion' || FUSED.has(f.o.id)) && f.okI >= 0.8 && f.late >= 0.9 && f.exitNow > 0 && f.mg >= 0.1);
     f.score = f.day * Math.pow(1 - f.risk / 100, 1.4) * (1 - (f.diff - 1) * 0.08) * (f.gem ? 1.15 : 1) * (f.rs === false ? 0.3 : 1);
@@ -220,13 +220,13 @@ function explain(f, C) {
   if (f.clash.length) no.push('Ne cumule pas à fond avec : ' + f.clash.map(esc).join(', ') + ' (même achat, donc même volume disponible).');
   if (f.unsure) no.push('Recette non confirmée par une deuxième source : regarde-la en jeu avant d\'acheter.');
   const rows = [['Coût ' + (f.fam === 'fusion' ? 'd\'une fusion' : f.n > 1 ? 'd\'un craft (' + f.n + ' items)' : 'par unité'), fmt(f.cost)], ['Profit net retenu', fmt(f.unit)], ['Profit / jour retenu', fmt(f.day)], ['Profit / jour sans concurrence', fmt(f.day / f.real)],
-    ['Attente avant ton order (achat)', fmtT(f.wait * 24)], ['Ordres au meilleur prix (achat / vente)', f.comp + ' / ' + f.compS],
+    ['Attente avant le premier item (achat)', fmtT(f.wait * 24)], ['Ordres au meilleur prix (achat / vente)', f.comp + ' / ' + f.compS],
     ['Volume / jour (achat le plus rare)', fmt(Math.min(...f.parts.map(p => p.m.inDay)))]];
   if (f.late != null) rows.push(['Rentable en revendant un jour plus tard', pct(f.late)]);
-  if (f.fam !== 'npc') rows.push(['Attente avant ton offre (vente)', fmtT(f.waitS * 24)], ['Volume / jour (vente)', fmt(f.o.outDay)]);
+  if (f.fam !== 'npc') rows.push(['Attente avant la première vente', fmtT(f.waitS * 24)], ['Volume / jour (vente)', fmt(f.o.outDay)]);
   if (f.exit != null && f.fam !== 'npc') rows.push(['Vente instantanée rentable', Math.round(f.okI * f.okN) + ' photos sur ' + f.okN]);
   const why = ['Le profit par jour est un rythme de croisière : le premier cycle, achat puis vente, prend plutôt un à deux jours et peut immobiliser jusqu\'à deux fois le capital affiché.', f.real < 1 ? 'Profit réduit de ' + pct(1 - f.real) + ' pour tenir compte des autres joueurs qui repassent devant tes orders, avec 3 passages par jour. Avec un seul passage, compte plutôt la moitié.' : 'Pas de réduction pour la concurrence : ' + (f.fam === 'forge' ? 'c\'est le nombre d\'emplacements de forge qui limite.' : 'le PNJ achète toujours au même prix.'), 'Quantité limitée à 5 à 10 % du volume quotidien réel, selon le nombre d\'ordres en face.', 'Profit retenu : le plus bas entre la médiane des 7 derniers jours, maintenant et une revente un jour plus tard.', 'Risque ' + f.risk + ' / 100, difficulté ' + f.diff + ' / 5.'];
-  if (f.gem) why.push('Pépite : rentable presque tout le temps sur 7 jours, file d\'attente courte' + (f.fam === 'order' ? ' et carnet calme.' : f.fam === 'npc' ? ' et vente garantie.' : ' et sortie de secours en vente instantanée.'));
+  if (f.gem) why.push('Pépite : rentable presque tout le temps sur 7 jours, remplissage rapide' + (f.fam === 'order' ? ' et carnet calme.' : f.fam === 'npc' ? ' et vente garantie.' : ' et sortie de secours en vente instantanée.'));
   if (f.fall) why.push('Le volume a chuté cette semaine : reste sur de petites quantités.');
   const ul = (t, c, L) => L.length ? '<h4>' + t + '</h4><ul class="' + c + '">' + L.map(s => '<li>' + s + '</li>').join('') + '</ul>' : '';
   return '<div><h4>Comment faire</h4><ol>' + st.map(s => '<li>' + s + '</li>').join('') + '</ol>' + ul('À faire', 'do', dos) + ul('À éviter', 'dont', no) +

@@ -55,7 +55,7 @@ const D = {bz:null, bzLive:false, bzTime:0, items:{}, rec:null, hist:null, mayor
 const track = {};           // suivi des undercuts pendant la session : id -> {b,a,ch,t0}
 let FLIPS = [], DAY = [], OTHER = [], shown = 40;
 const withMode = (m, fn) => { const o = S.mode; S.mode = m; try { return fn(); } finally { S.mode = o; } };
-const dayCtx = () => ({D, S, flows, eventStop, T: tax(), neu2bz, bz2neu, npcOf, nameOf, tierOf, histOf, reqState, orderMax, stackOf, SLOTS, TRIP, GEM_TRIPS, esc, fmt, nf0, pct, price, fmtT, icon, riskCls, riskTxt});
+const dayCtx = () => ({D, S, flows, fillPlan, eventStop, T: tax(), neu2bz, bz2neu, npcOf, nameOf, tierOf, histOf, reqState, orderMax, stackOf, SLOTS, TRIP, GEM_TRIPS, esc, fmt, nf0, pct, price, fmtT, icon, riskCls, riskTxt});
 
 /* ====================== Identifiants ====================== */
 const bz2neu = id => { const m = id.match(/^ENCHANTMENT_(.+)_(\d+)$/); return m ? m[1] + '-' + m[2] : id.replace(':', '-'); };
@@ -88,6 +88,7 @@ async function loadStatic() {
   D.rec = rec; D.hist = hist;
   D.med = await getJSON('data/med7.json').catch(() => null);
   D.ahSales = await getJSON('data/ah.json').catch(() => null);
+  D.flow = await getJSON('data/flow.json').catch(() => null);
   D.ahLow = await getJSON('data/ah_low.json').catch(() => null);
   D.fusions = await getJSON('data/fusions.json').catch(() => []);
   try {
@@ -402,7 +403,9 @@ const stackOf = id => {
 // un cycle doit rapporter assez pour valoir les clics, selon le capital réglé ; seuil plus haut pour une pépite
 // petit gain et pépite, en coins par cycle ; une pépite rapporte toujours au moins le gain minimum réglé
 const minCyc = () => 1e6, gemCyc = () => Math.max(S.minGain, {actif: 2e6, nuit: 10e6, long: 20e6}[S.mode]);
-const GEM_COMP = 8; // ordres concurrents au plus pour une pépite, à l'achat comme à la vente (voir mk)
+const LIM_COMP = {actif: 20, nuit: 8, long: 8};
+// ordres concurrents au plus pour une pépite. Mesuré : sans effet sur un order replacé toutes les 10 min, deux fois plus lent s'il est laissé seul
+const gemComp = () => LIM_COMP[S.mode];
 const GEM_TRIPS = 15; // une pépite ne demande pas plus d'inventaires pleins que ça
 const MAX_HAND = {actif: 0.5, nuit: 1, long: 1}; // heures de clics au plus par cycle
 const MIN_CYC = 5e4, MIN_PH = 50e3, MAX_RISK = 70; // en dessous de ce profit/h ou au-dessus de ce risque, le flip n'est pas affiché
@@ -436,7 +439,7 @@ function book(id) {
   const near = (arr, top, key) => arr.filter(o => Math.abs(o.pricePerUnit - top) <= Math.max(top * 0.005, 0.11)).reduce((s, o) => s + o[key], 0);
   const h = histOf(id);
   const t = track[id], mins = t ? (Date.now() - t.t0) / 6e4 : 0;
-  return {id, bid, ask, sellH: w.sellW / 168, buyH: w.buyW / 168, compB: near(ss, bid, 'orders'), compS: near(bs, ask, 'orders'), volB: near(ss, bid, 'amount'), volS: near(bs, ask, 'amount'),
+  return {id, bid, ask, sellH: w.sellW / 168, buyH: w.buyW / 168, compB: near(ss, bid, 'orders'), compS: near(bs, ask, 'orders'), volB: near(ss, bid, 'amount'), volS: near(bs, ask, 'amount'), planB: fillPlan(id, false), planS: fillPlan(id, true),
     topAskAmt: bs[0]?.amount || 0, ask2: bs[1]?.pricePerUnit || 0, topBidAmt: ss[0]?.amount || 0, bid2: ss[1]?.pricePerUnit || 0,
     ss, bs, h, uc: mins >= 3 ? t.ch / mins : null, mins};
 }
@@ -453,15 +456,25 @@ function histOf(id) {
   const cv = mean ? Math.sqrt(bids.reduce((s, x) => s + (x - mean) ** 2, 0) / bids.length) / mean : 0;
   return {mb, ma, cv, n: pts.length, src: 'photos du site', days: (D.hist.t[D.hist.t.length - 1] - D.hist.t[0]) / 86400};
 }
-// jamais plus de la moitié du flux : même seul en tête, un autre joueur repasse devant plus d'une fois sur deux entre deux photos
-const share = comp => clamp(1 / (1 + 0.5 * comp), 0.04, 0.5);
 /* --- Remplissage d'un order ---
-   Le bazar sert d'abord le meilleur prix : tant que d'autres ordres te repassent devant, leur quantité part avant la tienne.
-   Un délai est une liste de contraintes [attente fixe en h, débit en items/h] ; remplir Q items prend le max de attente + Q / débit.
-   - ta part du flux quand n ordres se relaient en tête ;
-   - la file : la moitié des quantités concurrentes passe avant toi si tu te replaces (actif), toutes si tu dors (nuit). */
-const queueH = (flow, vol) => vol > 0 ? vol * (S.mode === 'actif' ? 0.5 : 1) / flow : 0;
-const fillPlan = (flow, comp, vol) => [[0, flow * share(comp)], [queueH(flow, vol), flow]];
+   Vitesse mesurée item par item (data/flow.json, scripts/fills.py) : le carnet est enregistré toutes les 20 s et on y rejoue un order placé
+   0,1 devant le meilleur. Les quantités mieux placées passent avant, les ordres des concurrents sont donc déjà comptés.
+   Un délai est une liste de contraintes [attente avant le premier item en h, débit en items/h] ; remplir Q items prend le max de attente + Q / débit. */
+const FILL = {
+  prior: [[0.45, 0.35], [0.35, 0.28]], // part du flux obtenue par un item moyen : [achat, vente] order replacé toutes les 10 min, puis order laissé
+  k: 0.5,     // heures de mesure que vaut cette moyenne
+  safe: 0.75, // marge : rejoué sur des séances non vues, deux orders sur trois finissent alors dans le temps annoncé
+  late: 0.7   // la part obtenue reste stable de 30 min à 2 h ; au-delà ce n'est pas mesuré, marge par prudence
+};
+function fillPlan(id, sell) {
+  const away = S.mode === 'actif' ? 0 : 1, flow = (sell ? D.bz[id].quick_status.buyMovingWeek : D.bz[id].quick_status.sellMovingWeek) / 168;
+  if (!(flow > 0)) return [[Infinity, 1]]; // sans aucune vente instantanée, un order ne se remplit jamais
+  const m = D.flow && D.flow.p[id] || [0, 0, 0, 0, 0, 0, 0], o = sell ? 4 : 1;
+  const rate = (m[o + away] + FILL.k * FILL.prior[away][sell ? 1 : 0] * flow) / (m[0] + FILL.k) * FILL.safe * (away ? FILL.late : 1);
+  // jamais mesuré : peu d'échanges, on suppose un passage par item échangé, au plus un toutes les 2 min
+  const wait = m[0] ? (m[0] + 0.25) / (m[o + 2] + 1) : Math.max(1 / flow, 1 / 30);
+  return [[wait, rate]];
+}
 const fillT = (plan, q) => plan.reduce((t, [w, r]) => Math.max(t, w + q / r), 0);
 const fillQ = (plan, h) => plan.reduce((q, [w, r]) => Math.min(q, (h - w) * r), Infinity);
 // plus grande quantité, jusqu'à hi, dont le cycle complet tient en h heures (cycle : croissant avec la quantité)
@@ -471,6 +484,10 @@ function maxQ(cycle, hi, h) {
   while (hi - lo > 1) { const m = Math.floor((lo + hi) / 2); if (cycle(m) <= h) lo = m; else hi = m; }
   return lo;
 }
+// fourchette annoncée : la moitié du temps réel des orders rejoués tombe dedans (voir scripts/fills.py)
+const SPAN = [0.35, 1.4];
+const spanT = t => S.mode === 'actif' ? 'le plus souvent entre ' + fmtT(t * SPAN[0]) + ' et ' + fmtT(t * SPAN[1]) : 'mais environ un order laissé seul sur cinq se fait dépasser et ne bouge plus : replace-le à chaque passage';
+const howMeasured = id => { const m = D.flow && D.flow.p[id]; return m ? 'vitesse mesurée sur le vrai carnet' : 'vitesse estimée, cet item s\'échange trop peu pour être mesuré'; };
 const planWait = plan => plan.reduce((t, [w]) => Math.max(t, w), 0);
 
 /* Creux : buy orders tombés plus de 25 % sous leur bas habituel alors que la vente tient. Les autres remontent leurs ordres
@@ -502,7 +519,7 @@ function bookRisks(b, side) {
 
 const holeTxt = b => 'Buy orders tombés à ' + price(b.bid) + ', bien sous leur bas habituel (' + price(b.h.lo) + ') : ils devraient vite remonter, le profit est donc calculé avec un achat à ' + price(holeP(b)) + '.';
 function queueRisk(R, w, side, name) {
-  if (w > horizon() * 0.25) R.push(['warn', (name ? name + ' : f' : 'F') + 'ile d\'attente ' + (side === 'achat' ? 'à l\'achat' : 'à la vente') + ' : environ ' + fmtT(w) + ' avant que ton order commence à se remplir, vu les quantités des concurrents.']);
+  if (w > horizon() * 0.25) R.push(['warn', (name ? name + ' : p' : 'P') + 'eu d\'échanges ' + (side === 'achat' ? 'à l\'achat' : 'à la vente') + ' : environ ' + fmtT(w) + ' avant de voir arriver le premier item.']);
 }
 
 /* --- 1. Flips d'orders au bazar --- */
@@ -531,9 +548,9 @@ function bazaarFlips(out) {
     const unit = 0.25 * unitNow + 0.75 * Math.min(unitNow, typ);
     if (unit <= 0) { note(neu, 2, () => 'l\'écart au bazar ne couvre pas la taxe : achat ' + price(buyP) + ', vente ' + price(sellP) + '.'); continue; }
     if (b.sellH <= 0 || b.buyH <= 0) { note(neu, 2, () => 'aucun échange au bazar cette semaine.'); continue; }
-    const pB = fillPlan(b.sellH, b.compB, b.volB);
-    const pS = fillPlan(b.buyH * (inflS ? 0.5 : 1), b.compS, b.volS);
-    // quantité dont l'achat puis la vente tiennent ensemble dans l'horizon ; rien si la file devant toi le dépasse déjà
+    const pB = b.planB;
+    const pS = inflS ? b.planS.map(([w, v]) => [w, v * 0.5]) : b.planS;
+    // quantité dont l'achat puis la vente tiennent ensemble dans l'horizon 
     const Q = maxQ(q => fillT(pB, q) + fillT(pS, q), Math.min(orderMax(id), cap / buyP, fillQ(pB, H), fillQ(pS, H)), H);
     if (Q < 1) { note(neu, 4, () => 'rentable au bazar (' + fmt(unit) + ' par item), mais même un seul ne s\'achète et ne se revend pas en ' + dur + '.'); continue; }
     const tB = fillT(pB, Q), tS = fillT(pS, Q);
@@ -560,9 +577,6 @@ function bazaarFlips(out) {
   }
 }
 
-// sans aucune vente instantanée, un order ne se remplit jamais
-const orderPlan = (flow, comp, vol) => flow > 0 ? fillPlan(flow, comp, vol) : [[Infinity, 1]];
-
 // achat instantané : sell offers affichés, du moins cher au plus cher ; prix total pour q items (Infinity si le carnet n'en a pas assez)
 const depthOf = b => b.bs.reduce((t, o) => t + o.amount, 0);
 function walk(b, q) {
@@ -588,7 +602,7 @@ function acquire(neu, depth, seen, now) {
       if (S.buyMode === 'insta' || now && now.has(neu)) return {u: b.ask, how: 'insta', id: bzid, rate: Infinity, plan: [], b};
       // payé au moins la médiane 7 j : un prix plus bas que d'habitude remonte avant que toute la quantité soit remplie
       const at = b.bid + 0.1, u = Math.max(at, (b.h && b.h.mb) || 0);
-      return {u, at, low: u > at * 1.02, how: 'order', id: bzid, rate: b.sellH * share(b.compB), plan: orderPlan(b.sellH, b.compB, b.volB), b};
+      return {u, at, low: u > at * 1.02, how: 'order', id: bzid, rate: b.planB[0][1], plan: b.planB, b};
     }
   }
   // hors bazar : le moins cher entre l'acheter à l'AH et le fabriquer (table de craft, ou forge si elle tient dans le rythme)
@@ -657,7 +671,7 @@ function saleOptions(neu) {
       // jamais plus que la médiane 7 j : un prix plus haut que d'habitude retombe avant que tout soit vendu
       const top = b.ask - 0.1, g = b.h && b.h.ma ? Math.min(top, b.h.ma) : top, infl = g < top * 0.98;
       // plus de 5 fois le prix des buy orders : personne n'achète vraiment à ce prix
-      if (!b.bid || g <= b.bid * 5) opts.push({how: 'offer', gross: g, net: g * (1 - T), plan: orderPlan(b.buyH, b.compS, b.volS), b, infl});
+      if (!b.bid || g <= b.bid * 5) opts.push({how: 'offer', gross: g, net: g * (1 - T), plan: b.planS, b, infl});
     }
     if (b && b.bid) {
       // vente instantanée : seulement les buy orders à 3 % du meilleur, au prix moyen qu'ils paient vraiment
@@ -711,8 +725,8 @@ function bestRoute(r, seen, opts, limits) {
       const {times, max} = limits(c, p);
       const hi = maxQ(q => { const t = times(q); return t.tHand > MAX_HAND[S.mode] || cost(q) > cap ? Infinity : t.tCycle; }, max, H);
       if (hi < 1) continue;
-      // file longue ou très disputée : cette voie doit rapporter deux fois plus pour être préférée
-      const hard = orderComp(c.parts) > GEM_COMP || p.how === 'offer' && p.b.compS > GEM_COMP || Math.max(planWait(c.plan), planWait(p.plan)) > H * 0.25;
+      // item lent ou très disputé : cette voie doit rapporter deux fois plus pour être préférée
+      const hard = orderComp(c.parts) > gemComp() || p.how === 'offer' && p.b.compS > gemComp() || Math.max(planWait(c.plan), planWait(p.plan)) > H * 0.25;
       V.push({c, p, times, cost, hi, max, k: hard ? 0.5 : 1});
     }
   }
@@ -872,7 +886,7 @@ function mk(f) {
   f.risk = clamp(Math.round(f.risk), 0, 100);
   const compB = f.b ? f.b.compB : f.patient && f.patient.how === 'offer' ? f.patient.b.compS : 0;
   const compS = f.b ? f.b.compS : 0;
-  f.crowded = (compB + compS) > GEM_COMP && (f.b ? f.b.buyH * 168 > 2e5 : true) || f.compIn >= 12;
+  f.crowded = (compB + compS) > gemComp() && (f.b ? f.b.buyH * 168 > 2e5 : true) || f.compIn >= gemComp() * 1.5;
   /* Pépite : gain qui vaut le coup, file courte et concurrence supportable. Rejoué sur 29 photos du bazar (22 au 26/12/2026), un flip avec
      4 à 9 ordres en face gagne autant que prévu, comme ceux « sur les sites » : seuls les carnets plus chargés sont écartés. */
   f.known = !(f.patient && f.patient.how === 'ah') || !!(f.patient.sales && f.patient.sales.n >= 3) && f.mg <= 1; // ventes AH vraiment observées ; au-delà de 100 % de marge, ce sont souvent des exemplaires améliorés
@@ -881,7 +895,7 @@ function mk(f) {
   f.flash = !!(f.now && f.now.length && !f.c.plan.length && (f.patient.how === 'insta' || f.patient.how === 'npc')) || f.type === 'direct' && f.mg > 1;
   // slack : règles un peu plus larges pour une pépite déjà vue, sinon elle clignote à chaque actualisation
   const gem = slack => !f.crowded && !f.flash && f.known && !f.unsure && !(f.trips > GEM_TRIPS) &&
-    compB + compS <= GEM_COMP + (slack ? 4 : 0) && !(f.compIn > GEM_COMP + (slack ? 4 : 0)) && f.wait <= horizon() * (slack ? 0.4 : 0.25) &&
+    compB + compS <= gemComp() + (slack ? 4 : 0) && !(f.compIn > gemComp() + (slack ? 4 : 0)) && f.wait <= horizon() * (slack ? 0.4 : 0.25) &&
     f.mg >= (slack ? 0.03 : 0.04) && f.risk < (slack ? 45 : 35) && f.ph >= (slack ? 1.5e5 : 2e5) && f.cyc >= gemCyc() * (slack ? 0.7 : 1);
   const gk = S.mode + f.type + f.neu;
   f.gem = gem(false);
@@ -954,10 +968,10 @@ function explain(f) {
   if (f.type === 'bz') {
     const b = f.b, beB = f.sellP * (1 - T) - 0.1, beS = (f.buyP + 0.1) / (1 - T);
     steps.push('Ouvre le bazar sur <b>' + esc(f.name) + '</b> et place un <b>buy order de ' + nf0.format(f.Q) + '</b> à <b>' + price(f.hole ? b.bid + 0.1 : f.buyP) + '</b>' + ' (0,1 au-dessus du meilleur ordre actuel à ' + price(b.bid) + ').');
-    steps.push('Remplissage estimé : <b>' + fmtT(f.tB) + '</b>. Le flux de ventes instantanées est de ' + fmt(b.sellH) + ' / h et ' + b.compB + ' ordre(s) se battent déjà autour de ce prix, pour ' + nf0.format(b.volB) + ' items. Si l\'order n\'a pas bougé au bout de ce délai, annule-le et passe à un autre flip.');
-    steps.push('Dès que des items arrivent, mets-les en <b>sell offer à ' + price(f.inflS ? b.ask - 0.1 : f.sellP) + '</b> (0,1 sous le meilleur à ' + price(b.ask) + '), sans attendre que tout l\'order soit rempli. Vente estimée : <b>' + fmtT(f.tS) + '</b>.' + (f.inflS ? ' Le profit affiché suppose que le prix retombe à sa médiane (' + price(f.sellP) + ').' : ''));
+    steps.push('Remplissage estimé : <b>' + fmtT(f.tB) + '</b>, ' + spanT(f.tB) + ' (' + howMeasured(b.id) + '). Si rien n\'est arrivé au bout du délai le plus long, annule l\'order et passe à un autre flip.');
+    steps.push('Dès que des items arrivent, mets-les en <b>sell offer à ' + price(f.inflS ? b.ask - 0.1 : f.sellP) + '</b> (0,1 sous le meilleur à ' + price(b.ask) + '), sans attendre que tout l\'order soit rempli. Vente estimée : <b>' + fmtT(f.tS) + '</b>, ' + spanT(f.tS) + '.' + (f.inflS ? ' Le profit affiché suppose que le prix retombe à sa médiane (' + price(f.sellP) + ').' : ''));
     steps.push('Quand tu es undercut, replace-toi tant que tu restes dans la zone rentable : buy order jusqu\'à <b>' + price(beB) + '</b> max, sell offer jusqu\'à <b>' + price(beS) + '</b> min.');
-    dos.push('Vérifie l\'order toutes les ' + (b.uc != null && b.uc > 1 ? '2 à 3 minutes, la concurrence est active' : (S.mode !== 'actif' ? 'heures : ce flip tient bien sur la durée' : '10 à 15 minutes')) + '.');
+    dos.push('Vérifie l\'order toutes les ' + (b.uc != null && b.uc > 1 ? '2 à 3 minutes, la concurrence est active' : (S.mode !== 'actif' ? 'heures : ce flip tient bien sur la durée' : '10 minutes et replace-toi si tu es dépassé : le temps annoncé en tient compte')) + '.');
     if (S.mode === 'nuit') dos.push('Place l\'achat le soir et la vente au réveil : une seule des deux attentes peut tourner pendant que tu dors.');
     if (f.Q >= 20000) dos.push('Coupe en 2 ou 3 orders : si le prix bouge tu n\'as pas tout bloqué au même prix.');
     if (b.h) dos.push('Repère (' + b.h.src + ') : médiane 7 j ' + price(b.h.mb) + ' en buy order, ' + price(b.h.ma) + ' en sell offer. Si le prix s\'en éloigne fortement pendant ton flip, coupe.');
@@ -968,7 +982,7 @@ function explain(f) {
     if (f.buyP < 10) donts.push('Item très bon marché : plus de 3 buy orders d\'affilée peut déclencher le cooldown anti-spam du bazar.');
     rows.push(['Prix d\'achat (buy order)', price(f.buyP)], ['Prix de vente (sell offer)', price(f.sellP)], ['Taxe bazar', new Intl.NumberFormat('fr-FR', {maximumFractionDigits: 3}).format(T * 100) + ' %'], ['Profit net aux prix actuels', fmt(f.unitNow)], ['Profit net retenu par item', fmt(f.unit)],
       ['Quantité conseillée', nf0.format(f.Q)], ['Capital engagé', fmt(f.cap)], ['Ventes instantanées / sem.', fmt(b.sellH * 168)], ['Achats instantanés / sem.', fmt(b.buyH * 168)],
-      ['Ordres au meilleur prix (achat / vente)', b.compB + ' / ' + b.compS], ['Quantité en concurrence (achat / vente)', fmt(b.volB) + ' / ' + fmt(b.volS)], ['Undercuts mesurés', b.uc == null ? 'mesure en cours (' + Math.round(b.mins) + ' min)' : nf1.format(b.uc) + ' / min']);
+      ['Ordres au meilleur prix (achat / vente)', b.compB + ' / ' + b.compS], ['Vitesse retenue (achat / vente)', fmt(b.planB[0][1]) + ' / ' + fmt(b.planS[0][1]) + ' par heure'], ['Quantité en concurrence (achat / vente)', fmt(b.volB) + ' / ' + fmt(b.volS)], ['Undercuts mesurés', b.uc == null ? 'mesure en cours (' + Math.round(b.mins) + ' min)' : nf1.format(b.uc) + ' / min']);
   } else {
     const r = f.r, c = f.c, nOut = Math.ceil(f.Q / r.n);
     if (f.req) steps.push('Prérequis : <b>' + esc(f.req) + '</b>' + (f.rs === true ? ' (débloqué)' : f.rs === false ? ' (<span class="neg">non débloqué</span>)' : ' (à vérifier)') + '.');
@@ -1027,7 +1041,7 @@ function explain(f) {
   const why = [['', 'Profit estimé : ' + fmt(f.ph) + ' / h sur l\'horizon ' + HORIZON_TXT[S.mode] + '.']].concat(f.R);
   if (f.listed) why.push(['warn', 'Listé en haut des sites de flips (classement par profit unitaire ou profit x volume) : beaucoup de joueurs le voient (score -10 %).']);
   if (f.crowded) why.push(['warn', 'Très surveillé : beaucoup d\'ordres au même prix, c\'est le genre de flip listé partout (score -20 %).']);
-  if (f.gem) why.push(['gain', 'Pépite : ' + GEM_COMP + ' ordres concurrents au plus à l\'achat et à la vente, file d\'attente courte, marge correcte, gain d\'au moins ' + fmt(gemCyc()) + ' par cycle (score +15 %).']);
+  if (f.gem) why.push(['gain', 'Pépite : ' + gemComp() + ' ordres concurrents au plus à l\'achat et à la vente, remplissage rapide, marge correcte, gain d\'au moins ' + fmt(gemCyc()) + ' par cycle (score +15 %).']);
   why.push(['', 'Difficulté ' + f.diff + ' / 5 : score -' + Math.round((f.diff - 1) * 13) + ' %. Risque ' + f.risk + ' / 100.']);
   const ext = 'https://sky.coflnet.com/item/' + encodeURIComponent(f.type === 'bz' ? f.id : f.neu);
   return '<div><h4>Comment faire</h4><ol>' + steps.map(s => '<li>' + s + '</li>').join('') + '</ol>' +
@@ -1122,7 +1136,7 @@ function render() {
   if (D.bz && S.tab === 'gem') {
     const near = total < 5 ? okF.filter(f => !f.gem && !f.crowded && !f.flash && !f.unsure && f.known && f.risk < 35 && f.rs !== false).sort((a, b) => b.score - a.score).slice(0, 8 - total) : [];
     const sec = (t, sub, L) => { if (!L.length) return ''; const o = VIS.length; VIS = VIS.concat(L); return '<h2 class="sec">' + t + '</h2><p class="note">' + sub + '</p>' + L.map((f, i) => card(f, o + i)).join(''); };
-    $('list').innerHTML += sec('Meilleurs flips du moment en ' + HORIZON_TXT[S.mode], 'Pas des pépites : gain plus petit ou file un peu plus longue, mais risque faible, peu de concurrents et cycle complet dans le temps choisi.', near);
+    $('list').innerHTML += sec('Meilleurs flips du moment en ' + HORIZON_TXT[S.mode], 'Pas des pépites : gain plus petit ou remplissage un peu plus lent, mais risque faible, peu de concurrents et cycle complet dans le temps choisi.', near);
     const go = OTHER.map(([m, L]) => [m, L.filter(f => f.gem && passes(f, ql)).length]).filter(x => x[1]);
     if (go.length) $('list').innerHTML += '<p class="note">Dans les autres rythmes : ' + go.map(([m, n]) => '<button type="button" class="ghost" data-go="' + m + '">' + n + ' pépite(s) en ' + HORIZON_TXT[m] + '</button>').join(' ') + '</p>';
   }
