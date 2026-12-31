@@ -1,23 +1,27 @@
 name: Ventes de l'Hôtel des ventes
 on:
   schedule:
-    - cron: '41 */3 * * *'
+    - cron: '41 */2 * * *'
   workflow_dispatch:
+    inputs:
+      minutes:
+        description: Minutes d'observation
+        default: '40'
 permissions:
   contents: write
-# groupe à part : 20 minutes d'observation ne doivent pas retarder les photos du bazar
+# groupe à part : 40 minutes d'observation ne doivent pas retarder les photos du bazar
 concurrency: ah-sales
 jobs:
   ah:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - run: python3 scripts/ah_sales.py 20
+      - run: python3 scripts/ah_sales.py ${{ inputs.minutes || '40' }}
       - run: |
           git config user.name "skyblock-flips-bot"
           git config user.email "actions@users.noreply.github.com"
-          git add data/ah.json data/ah_days.json
+          git add data/ah.json data/ah_days.json data/ah_low.json
           git diff --cached --quiet && exit 0
           git commit -m "Données : ventes de l'Hôtel des ventes"
           for i in 1 2 3 4 5; do git pull --rebase && git push && exit 0; sleep 10; done
