@@ -300,21 +300,20 @@ async function nbtName(b64) {
   }
   return null;
 }
-/* Ventes d'un item : exemplaires neufs relevés par le site (c, par identifiant) dès 2 h d'observation ; avant, ou en complément,
-   toutes les ventes du même nom. Un exemplaire enchanté ou étoilé se vend plus cher que celui qui sort de la table de craft. */
+/* Ventes d'un item. Un exemplaire enchanté ou étoilé se vend plus cher et plus vite que celui qui sort de la table de craft :
+   parmi les ventes du même nom, seule compte la part d'exemplaires neufs (c, relevés par identifiant). */
 function ahSalesOf(neu) {
-  const site = D.ahSales || {m: 0, s: {}}, own = site.c && site.c[neu], byId = neu.startsWith('STARRED_') || isPet(neu) || D.vague && D.vague.has(nameOf(neu));
+  const site = D.ahSales || {m: 0, s: {}}, [cn, , cmed] = site.c && site.c[neu] || [0, 0, 0], hNew = (site.mc || 0) / 60;
   // peu d'observation : on part de 0,5 vente par heure pendant une demi-heure, puis les ventes vues prennent le dessus
   const rate = (n, h) => (n + 0.25) / (h + 0.5);
-  if (site.c && (site.mc >= 120 || byId)) {
-    const n = own ? own[0] : 0, obsH = site.mc / 60;
-    return {rate: rate(n, obsH), n, obsH, med: own ? own[2] : 0, fresh: true};
-  }
+  if (neu.startsWith('STARRED_') || isPet(neu) || D.vague && D.vague.has(nameOf(neu))) return hNew ? {rate: rate(cn, hNew), n: cn, own: cn, obsH: hNew, med: cmed, fresh: true} : null;
   const name = nameOf(neu), [sn, smed] = site.s[name] || [0, 0], obsH = SALES.o / 36e5 + site.m / 60;
   if (obsH < 0.25) return null;
-  const mine = SALES.s[name] || [], n = mine.filter(x => x[0] > Date.now() - SALES.o).length + sn;
-  // prix médian de la source qui a vu le plus de ventes
-  return {rate: rate(n, obsH), n, obsH, med: sn >= mine.length ? smed : median(mine.map(x => x[1]))};
+  const mine = SALES.s[name] || [], n = mine.filter(x => x[0] > Date.now() - SALES.o).length + sn, all = rate(n, obsH);
+  // part de neufs parmi les ventes attendues pendant le relevé par identifiant ; 1 tant qu'il n'a rien pu montrer
+  const part = Math.min(1, (cn + 0.7) / (all * hNew + 0.7));
+  // prix médian des neufs, sinon de la source qui a vu le plus de ventes
+  return {rate: all * part, n: Math.round(n * part), own: cn, obsH, med: cn >= 3 ? cmed : sn >= mine.length ? smed : median(mine.map(x => x[1])), fresh: hNew > 0};
 }
 
 /* --- Profil --- */
@@ -800,6 +799,8 @@ function craftFlips(out) {
     const unit = patient.net - cost, mg = unit / cost;
     // le PNJ paie plus de 6 fois le prix du bazar : prix affiché mort, personne ne vend à ce niveau
     if (r.t === 'direct' && mg > 5) continue;
+    // plus de 4 fois le coût à l'AH sans 3 ventes de neufs : annonce fantaisiste, personne ne paie ce prix
+    if (patient.how === 'ah' && mg > 3 && !(patient.sales && patient.sales.fresh && patient.sales.own >= 3)) { note(r.o, 5, () => 'affiché à ' + fmt(patient.gross) + ' à l\'Hôtel des ventes pour ' + fmt(cost) + ' de matières, mais aucune vente ne confirme ce prix.'); continue; }
     const insta = opts.find(o => o.how === 'insta');
     const now = rawParts(c.parts, 1).buy.filter(x => x.a.how === 'insta');
     const {tIn, tF, tHand, tOut, trips, tCycle} = best.times(Q);
@@ -874,7 +875,7 @@ function mk(f) {
   f.crowded = (compB + compS) > GEM_COMP && (f.b ? f.b.buyH * 168 > 2e5 : true) || f.compIn >= 12;
   /* Pépite : gain qui vaut le coup, file courte et concurrence supportable. Rejoué sur 29 photos du bazar (22 au 26/12/2026), un flip avec
      4 à 9 ordres en face gagne autant que prévu, comme ceux « sur les sites » : seuls les carnets plus chargés sont écartés. */
-  f.known = !(f.patient && f.patient.how === 'ah') || !!(f.patient.sales && f.patient.sales.n >= 3) && (f.patient.sales.fresh || f.mg <= 1); // ventes AH vraiment observées ; au-delà de 100 % de marge, ce sont souvent des exemplaires améliorés
+  f.known = !(f.patient && f.patient.how === 'ah') || !!(f.patient.sales && f.patient.sales.n >= 3) && f.mg <= 1; // ventes AH vraiment observées ; au-delà de 100 % de marge, ce sont souvent des exemplaires améliorés
   f.unsure = f.type === 'fusion' && !PEPITES.FUSED.has(f.r.o);
   // tout en instantané ou revente au PNJ hors norme : à saisir, mais l'écart peut disparaître avant toi
   f.flash = !!(f.now && f.now.length && !f.c.plan.length && (f.patient.how === 'insta' || f.patient.how === 'npc')) || f.type === 'direct' && f.mg > 1;
@@ -1020,7 +1021,7 @@ function explain(f) {
     if (f.trips > 1) rows.push(['Inventaires pleins à manipuler', nf0.format(Math.ceil(f.trips))]);
     rows.push(['dont vente', fmtT(f.tOut)]);
     rows.push(['Coût par item', fmt(f.cost)], ['Revente nette par item', fmt(p.net)], ['Profit net par item', fmt(f.unit)], ['Quantité conseillée', nf0.format(f.Q)], ['Capital engagé', fmt(f.cap)]);
-    if (p.how === 'ah') rows.push(['BIN en vente', nf0.format(p.ah.n)], ['2e plus bas BIN', isFinite(p.ah.p2) ? price(p.ah.p2) : '–'], [p.sales && p.sales.fresh ? 'Ventes AH d\'exemplaires neufs' : 'Ventes AH observées', p.sales ? p.sales.n + ' en ' + fmtT(p.sales.obsH) : 'mesure en cours']);
+    if (p.how === 'ah') rows.push(['BIN en vente', nf0.format(p.ah.n)], ['2e plus bas BIN', isFinite(p.ah.p2) ? price(p.ah.p2) : '–'], [p.sales && p.sales.fresh ? 'Ventes AH d\'exemplaires neufs (estimation)' : 'Ventes AH observées', p.sales ? p.sales.n + ' en ' + fmtT(p.sales.obsH) : 'mesure en cours']);
     if (p.b) rows.push(['Achats instantanés / sem. (produit)', fmt(p.b.buyH * 168)]);
   }
   const why = [['', 'Profit estimé : ' + fmt(f.ph) + ' / h sur l\'horizon ' + HORIZON_TXT[S.mode] + '.']].concat(f.R);
