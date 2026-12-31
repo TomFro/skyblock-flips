@@ -56,6 +56,14 @@ for f in sorted(glob.glob(os.path.join(src, 'items', '*.json'))):
             if not res: continue
             rec = {'t': 'npc', 'o': res[0], 'n': res[1], 'npc': names.get(iid.replace(';','-')) or strip(d.get('displayname')), 'isl': d.get('island') or '', 'npcid': iid}
             req = ''
+        elif t == 'katgrade':
+            # Kat monte un pet d'une rareté : le pet, des items et des coins, puis une attente
+            for tok in [r.get('input')] + list(r.get('items') or []):
+                p = parse(tok)
+                if p: inputs[p[0]] = inputs.get(p[0], 0) + p[1]
+            if r.get('coins'): inputs['SKYBLOCK_COIN'] = r['coins']
+            rec = {'t': 'kat', 'o': (r.get('output') or iid).replace(';', '-'), 'n': 1, 'dur': r.get('time', 0)}
+            req = ''
         else:
             continue
         if not inputs or rec['o'] in inputs:
