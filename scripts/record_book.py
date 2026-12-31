@@ -5,7 +5,7 @@ import json, lzma, sys, time, urllib.request
 
 mins, out = float(sys.argv[1]), sys.argv[2]
 prev, seen, end = {}, 0, time.time() + mins * 60
-lv = lambda a: [[o['pricePerUnit'], o['amount'], o['orders']] for o in a[:15]]
+lv = lambda a: [[o['pricePerUnit'], o['amount'], o['orders']] for o in a[:10]]
 n = err = 0
 with lzma.open(out, 'wt', preset=4) as f:
     while time.time() < end:
@@ -18,6 +18,7 @@ with lzma.open(out, 'wt', preset=4) as f:
                 seen, ch = d['lastUpdated'], {}
                 for k, p in d['products'].items():
                     q = p['quick_status']
+                    if q["buyMovingWeek"] + q["sellMovingWeek"] < 1000: continue  # presque pas d'échanges
                     v = [q['buyMovingWeek'], q['sellMovingWeek'], lv(p['sell_summary']), lv(p['buy_summary'])]
                     if prev.get(k) != v:
                         prev[k] = ch[k] = v

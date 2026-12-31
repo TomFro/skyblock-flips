@@ -4,28 +4,50 @@ on:
     branches: [claude/project-thread-nai15c]
     paths: [.github/workflows/record.yml]
 permissions:
-  contents: read
+  contents: write
+concurrency: record-essai
 jobs:
   rec:
     runs-on: ubuntu-latest
     timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
-      - run: python3 scripts/record_book.py 3 p0.jsonl.xz
-      - uses: actions/upload-artifact@v4
-        with: {name: p0, path: p0.jsonl.xz, retention-days: 5, compression-level: 0}
-      - run: python3 scripts/record_book.py 30 p1.jsonl.xz
-      - uses: actions/upload-artifact@v4
-        with: {name: p1, path: p1.jsonl.xz, retention-days: 5, compression-level: 0}
-      - run: python3 scripts/record_book.py 60 p2.jsonl.xz
-      - uses: actions/upload-artifact@v4
-        with: {name: p2, path: p2.jsonl.xz, retention-days: 5, compression-level: 0}
-      - run: python3 scripts/record_book.py 60 p3.jsonl.xz
-      - uses: actions/upload-artifact@v4
-        with: {name: p3, path: p3.jsonl.xz, retention-days: 5, compression-level: 0}
-      - run: python3 scripts/record_book.py 60 p4.jsonl.xz
-      - uses: actions/upload-artifact@v4
-        with: {name: p4, path: p4.jsonl.xz, retention-days: 5, compression-level: 0}
-      - run: python3 scripts/record_book.py 60 p5.jsonl.xz
-      - uses: actions/upload-artifact@v4
-        with: {name: p5, path: p5.jsonl.xz, retention-days: 5, compression-level: 0}
+      - run: |
+          git config user.name "skyblock-flips-bot"
+          git config user.email "actions@users.noreply.github.com"
+          mkdir -p mesure
+      - run: |
+          python3 scripts/record_book.py 2 mesure/p0.jsonl.xz
+          ls -la mesure
+          git add mesure && git commit -qm "Mesure du carnet, partie 0"
+          git pull -q --no-rebase --no-edit && git push -q
+      - run: |
+          python3 scripts/record_book.py 15 mesure/p1.jsonl.xz
+          ls -la mesure
+          git add mesure && git commit -qm "Mesure du carnet, partie 1"
+          git pull -q --no-rebase --no-edit && git push -q
+      - run: |
+          python3 scripts/record_book.py 30 mesure/p2.jsonl.xz
+          ls -la mesure
+          git add mesure && git commit -qm "Mesure du carnet, partie 2"
+          git pull -q --no-rebase --no-edit && git push -q
+      - run: |
+          python3 scripts/record_book.py 45 mesure/p3.jsonl.xz
+          ls -la mesure
+          git add mesure && git commit -qm "Mesure du carnet, partie 3"
+          git pull -q --no-rebase --no-edit && git push -q
+      - run: |
+          python3 scripts/record_book.py 60 mesure/p4.jsonl.xz
+          ls -la mesure
+          git add mesure && git commit -qm "Mesure du carnet, partie 4"
+          git pull -q --no-rebase --no-edit && git push -q
+      - run: |
+          python3 scripts/record_book.py 60 mesure/p5.jsonl.xz
+          ls -la mesure
+          git add mesure && git commit -qm "Mesure du carnet, partie 5"
+          git pull -q --no-rebase --no-edit && git push -q
+      - run: |
+          python3 scripts/record_book.py 60 mesure/p6.jsonl.xz
+          ls -la mesure
+          git add mesure && git commit -qm "Mesure du carnet, partie 6"
+          git pull -q --no-rebase --no-edit && git push -q
