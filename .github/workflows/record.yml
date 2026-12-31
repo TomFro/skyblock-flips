@@ -1,0 +1,31 @@
+name: Mesure du carnet (essai)
+on:
+  push:
+    branches: [claude/project-thread-nai15c]
+    paths: [.github/workflows/record.yml]
+permissions:
+  contents: read
+jobs:
+  rec:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/record_book.py 3 p0.jsonl.xz
+      - uses: actions/upload-artifact@v4
+        with: {name: p0, path: p0.jsonl.xz, retention-days: 5, compression-level: 0}
+      - run: python3 scripts/record_book.py 30 p1.jsonl.xz
+      - uses: actions/upload-artifact@v4
+        with: {name: p1, path: p1.jsonl.xz, retention-days: 5, compression-level: 0}
+      - run: python3 scripts/record_book.py 60 p2.jsonl.xz
+      - uses: actions/upload-artifact@v4
+        with: {name: p2, path: p2.jsonl.xz, retention-days: 5, compression-level: 0}
+      - run: python3 scripts/record_book.py 60 p3.jsonl.xz
+      - uses: actions/upload-artifact@v4
+        with: {name: p3, path: p3.jsonl.xz, retention-days: 5, compression-level: 0}
+      - run: python3 scripts/record_book.py 60 p4.jsonl.xz
+      - uses: actions/upload-artifact@v4
+        with: {name: p4, path: p4.jsonl.xz, retention-days: 5, compression-level: 0}
+      - run: python3 scripts/record_book.py 60 p5.jsonl.xz
+      - uses: actions/upload-artifact@v4
+        with: {name: p5, path: p5.jsonl.xz, retention-days: 5, compression-level: 0}
